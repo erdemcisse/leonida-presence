@@ -14,8 +14,9 @@ Public contract consumed by bridge.py:
 Only the transport is Windows-specific and every Windows call happens inside a function,
 so this module imports on any platform.  The pipe is opened with CreateFileW and switched
 to PIPE_READMODE_BYTE so that a message-mode server still streams bytes; when the ctypes
-path is unavailable the module falls back to open(path, "r+b", buffering=0).  There is no
-background thread and no keepalive timer in here - the caller drives poll() and decides
+path is unavailable connect() fails at once with PipeUnavailable and last_error names the
+reason (there is no open() fallback: without a Win32 handle nothing can be probed or read).
+There is no background thread and no keepalive timer in here - the caller drives poll() and decides
 when to re-send the presence.
 """
 
@@ -102,6 +103,9 @@ class HandshakeRejected(RpcError):
     """The handshake ended in an ERROR frame, a closed pipe or a timeout."""
 
 
+_ASSET_TOKENS = ("asset", "image", "large_image", "small_image")
+
+
 class RemoteError(RpcError):
     """Discord answered a frame with evt == "ERROR".
 
@@ -129,7 +133,7 @@ class RemoteError(RpcError):
     def mentions_asset(self):
         """True when the error names an asset or an invalid image."""
         haystack = ("%s %s" % (self.message, "" if self.code is None else self.code)).lower()
-        return any(token in haystack for token in ("asset", "image", "large_image", "invalid"))
+        return any(token in haystack for token in _ASSET_TOKENS)
 
 
 # -------------------------------------------------------------------------- framing
@@ -267,7 +271,7 @@ class _Win32Api:
 
 
 _K32_LOCK = threading.Lock()
-_K32_STATE = {"built": False, "api": None}
+_K32_STATE = {"built": False, "api": None, "error": None}
 
 
 def _kernel32():
@@ -278,14 +282,19 @@ def _kernel32():
         if _K32_STATE["built"]:
             return _K32_STATE["api"]
         api = None
+        error = None
         try:
             import ctypes
 
             if getattr(ctypes, "WinDLL", None) is not None and hasattr(ctypes, "windll"):
                 api = _Win32Api(ctypes)
-        except Exception:  # any import or prototype problem degrades to the builtin open()
+            else:
+                error = "ctypes has no WinDLL on this platform"
+        except Exception as exc:  # keep the reason; connect() reports it
             api = None
+            error = "%s: %s" % (type(exc).__name__, exc)
         _K32_STATE["api"] = api
+        _K32_STATE["error"] = error
         _K32_STATE["built"] = True
         return api
 
@@ -513,28 +522,11 @@ class DiscordRPC:
 
     def _open_pipe(self, path):
         api = _kernel32()
-        first_error = None
-        if api is not None:
-            try:
-                self._open_win32(api, path)
-                return
-            except OSError as exc:
-                first_error = exc
-        try:
-            stream = open(path, "r+b", buffering=0)
-        except OSError as exc:
-            if first_error is not None:
-                raise OSError(
-                    "CreateFileW failed (%s) and builtin open failed (%s)" % (first_error, exc)
-                ) from exc
-            raise
-        handle = None
-        if api is not None:
-            try:
-                handle = api.msvcrt.get_osfhandle(stream.fileno())
-            except (OSError, ValueError):
-                handle = None
-        self._attach(stream, handle)
+        if api is None:
+            raise OSError(
+                "Win32 named-pipe API unavailable: %s" % (_K32_STATE.get("error") or "unknown reason")
+            )
+        self._open_win32(api, path)
 
     def _open_win32(self, api, path):
         handle = api.create_file(
@@ -615,7 +607,8 @@ class DiscordRPC:
     def _absorb(self):
         available = self._peek()
         if available is None:
-            return True
+            self._mark_dead("pipe cannot be probed (no Win32 handle)")
+            return False
         if available < 0:
             return False
         if available == 0:

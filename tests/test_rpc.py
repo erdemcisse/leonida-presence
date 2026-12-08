@@ -13,6 +13,7 @@ import os
 import struct
 import sys
 import threading
+import time
 import unittest
 import uuid
 from unittest import mock
@@ -327,8 +328,14 @@ class ErrorContractTests(unittest.TestCase):
         self.assertEqual(error.raw["code"], 4000)
         self.assertTrue(error.mentions_asset)
         self.assertTrue(rpc.RemoteError({"code": 4000, "message": "bad image"}).mentions_asset)
-        self.assertTrue(rpc.RemoteError({"code": "invalid", "message": "nope"}).mentions_asset)
+        self.assertTrue(rpc.RemoteError({"code": "invalid_asset", "message": "nope"}).mentions_asset)
         self.assertFalse(rpc.RemoteError({"code": 4000, "message": "rate limited"}).mentions_asset)
+
+    def test_mentions_asset_ignores_unrelated_invalid_errors(self):
+        self.assertFalse(rpc.RemoteError({"code": 4000, "message": "Invalid client id"}).mentions_asset)
+        self.assertFalse(rpc.RemoteError({"message": "Invalid Payload"}).mentions_asset)
+        self.assertTrue(rpc.RemoteError({"message": "Invalid Asset: large_image"}).mentions_asset)
+        self.assertTrue(rpc.RemoteError({"message": "unknown image"}).mentions_asset)
 
 
 @unittest.skipUnless(_WINDOWS, "Windows named pipes are required")
@@ -548,6 +555,17 @@ class TransportTests(unittest.TestCase):
             self.assertEqual(self._client.pipe_name, expected)
             self.assertTrue(self._client.connected)
             self.assertEqual(self._client.handshake(), {"v": 1})
+
+    def test_connect_without_win32_api_fails_fast(self):
+        name = pipe_name_for("nowin32")
+        client = self.make_client(name, timeout=2.0)
+        started = time.monotonic()
+        with mock.patch.object(rpc, "_kernel32", return_value=None):
+            with self.assertRaises(rpc.PipeUnavailable):
+                client.connect()
+        self.assertLess(time.monotonic() - started, 0.5)
+        self.assertFalse(client.connected)
+        self.assertIn("Win32 named-pipe API unavailable", client.last_error)
 
     def test_missing_pipe_raises_pipe_unavailable(self):
         name = pipe_name_for("missing")
