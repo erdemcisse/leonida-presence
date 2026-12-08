@@ -1,0 +1,21 @@
+# Local configuration and state — never committed.
+config.json
+state.json
+logs/
+*.log
+art.png
+art.*
+
+# Internal handoff notes (contain absolute paths and session context).
+BRIEF.md
+docs/BRIEF.md
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Windows
+Thumbs.db
+desktop.ini

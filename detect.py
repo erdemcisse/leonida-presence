@@ -1,0 +1,323 @@
+"""GTA VI runtime window detection (Windows, standard library only).
+
+The game window is identified by window class plus the owning executable, never
+by an install path, so builds that were renamed or moved still match.
+
+Live observation (2026-12-08, larp-gimzzy-4.0.4): the running runtime exposes one
+top-level window with class "sgaWindowClass" and the title
+"Americas | larp 27 fps 36.6 ms/frame 12 draws/frame"; no window of class
+"larp" existed. detection.window_class therefore accepts one class name or a
+list, and the shipped default covers both observed classes.
+"""
+
+from __future__ import annotations
+
+import argparse
+import ctypes
+import ctypes.wintypes as wt
+import fnmatch
+import os
+import re
+import sys
+from dataclasses import dataclass
+from typing import Iterable, Sequence
+
+PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+FILETIME_EPOCH_DELTA_MS = 11_644_473_600_000  # 1601-01-01 -> 1970-01-01, milliseconds
+
+DETECTION_DEFAULTS = {
+    "window_class": ["larp", "sgaWindowClass"],
+    "exe_allow": ["larp*.exe"],
+    "exe_deny": ["larp-launcher.exe"],
+    "caption_regex": None,
+    "min_width": 640,
+    "min_height": 360,
+}
+
+_user32 = ctypes.WinDLL("user32", use_last_error=True)
+_DPI_ENABLED = [False]  # latched before the first GetWindowRect, so sizes are always real pixels
+_kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+_WNDENUMPROC = ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
+
+_user32.EnumWindows.argtypes = (_WNDENUMPROC, wt.LPARAM)
+_user32.EnumWindows.restype = wt.BOOL
+_user32.IsWindowVisible.argtypes = (wt.HWND,)
+_user32.IsWindowVisible.restype = wt.BOOL
+_user32.GetWindowRect.argtypes = (wt.HWND, ctypes.POINTER(wt.RECT))
+_user32.GetWindowRect.restype = wt.BOOL
+_user32.GetClassNameW.argtypes = (wt.HWND, wt.LPWSTR, ctypes.c_int)
+_user32.GetClassNameW.restype = ctypes.c_int
+_user32.GetWindowTextW.argtypes = (wt.HWND, wt.LPWSTR, ctypes.c_int)
+_user32.GetWindowTextW.restype = ctypes.c_int
+_user32.GetWindowTextLengthW.argtypes = (wt.HWND,)
+_user32.GetWindowTextLengthW.restype = ctypes.c_int
+_user32.GetWindowThreadProcessId.argtypes = (wt.HWND, ctypes.POINTER(wt.DWORD))
+_user32.GetWindowThreadProcessId.restype = wt.DWORD
+
+_kernel32.OpenProcess.argtypes = (wt.DWORD, wt.BOOL, wt.DWORD)
+_kernel32.OpenProcess.restype = wt.HANDLE
+_kernel32.CloseHandle.argtypes = (wt.HANDLE,)
+_kernel32.CloseHandle.restype = wt.BOOL
+_kernel32.QueryFullProcessImageNameW.argtypes = (
+    wt.HANDLE,
+    wt.DWORD,
+    wt.LPWSTR,
+    ctypes.POINTER(wt.DWORD),
+)
+_kernel32.QueryFullProcessImageNameW.restype = wt.BOOL
+_kernel32.GetProcessTimes.argtypes = (
+    wt.HANDLE,
+    ctypes.POINTER(wt.FILETIME),
+    ctypes.POINTER(wt.FILETIME),
+    ctypes.POINTER(wt.FILETIME),
+    ctypes.POINTER(wt.FILETIME),
+)
+_kernel32.GetProcessTimes.restype = wt.BOOL
+
+
+@dataclass(frozen=True)
+class WindowInfo:
+    """One top-level window plus what we could learn about its owner."""
+
+    hwnd: int
+    class_name: str
+    title: str
+    pid: int
+    visible: bool
+    width: int
+    height: int
+    exe_path: str | None = None
+    exe_name: str | None = None
+    created_ms: int | None = None
+
+    @property
+    def area(self) -> int:
+        return max(self.width, 0) * max(self.height, 0)
+
+
+@dataclass
+class Selection:
+    """Result of evaluating every window against the detection config."""
+
+    window: WindowInfo | None
+    matched: list[WindowInfo]
+    rejected: list[tuple[WindowInfo, str]]
+
+
+def _read_text(getter, hwnd: int, size: int) -> str:
+    buffer = ctypes.create_unicode_buffer(size)
+    getter(hwnd, buffer, size)
+    return buffer.value
+
+
+def process_image_path(pid: int) -> str | None:
+    """Full image path of a process, or None when it cannot be queried."""
+    handle = _kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+    if not handle:
+        return None
+    try:
+        size = wt.DWORD(32768)
+        buffer = ctypes.create_unicode_buffer(size.value)
+        if not _kernel32.QueryFullProcessImageNameW(handle, 0, buffer, ctypes.byref(size)):
+            return None
+        return buffer.value or None
+    finally:
+        _kernel32.CloseHandle(handle)
+
+
+def process_creation_ms(pid: int) -> int | None:
+    """Process start time as Unix epoch milliseconds (survives bridge restarts)."""
+    handle = _kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+    if not handle:
+        return None
+    try:
+        created = wt.FILETIME()
+        exited = wt.FILETIME()
+        kernel = wt.FILETIME()
+        user = wt.FILETIME()
+        if not _kernel32.GetProcessTimes(
+            handle,
+            ctypes.byref(created),
+            ctypes.byref(exited),
+            ctypes.byref(kernel),
+            ctypes.byref(user),
+        ):
+            return None
+        ticks = (created.dwHighDateTime << 32) | created.dwLowDateTime
+        return ticks // 10_000 - FILETIME_EPOCH_DELTA_MS
+    finally:
+        _kernel32.CloseHandle(handle)
+
+
+def _read_window(hwnd: int, cache: dict[int, tuple[str | None, str | None, int | None]]) -> WindowInfo:
+    pid = wt.DWORD()
+    _user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    rect = wt.RECT()
+    _user32.GetWindowRect(hwnd, ctypes.byref(rect))
+    if pid.value not in cache:
+        path = process_image_path(pid.value)
+        name = os.path.basename(path) if path else None
+        cache[pid.value] = (path, name, process_creation_ms(pid.value))
+    path, name, created = cache[pid.value]
+    title_len = _user32.GetWindowTextLengthW(hwnd)
+    return WindowInfo(
+        hwnd=int(hwnd or 0),
+        class_name=_read_text(_user32.GetClassNameW, hwnd, 256),
+        title=_read_text(_user32.GetWindowTextW, hwnd, max(title_len, 0) + 1) if title_len else "",
+        pid=int(pid.value),
+        visible=bool(_user32.IsWindowVisible(hwnd)),
+        width=max(rect.right - rect.left, 0),
+        height=max(rect.bottom - rect.top, 0),
+        exe_path=path,
+        exe_name=name,
+        created_ms=created,
+    )
+
+
+def _enable_dpi_awareness() -> None:
+    """Report real pixels: without this a 1280x720 window measures 640x360 at 200% scaling."""
+    if _DPI_ENABLED[0]:
+        return
+    _DPI_ENABLED[0] = True
+    try:  # per-monitor v2, then system-aware; either is enough, both fail quietly if already set
+        ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-2))
+    except (AttributeError, OSError):
+        pass
+    try:
+        ctypes.WinDLL("shcore").SetProcessDpiAwareness(1)
+    except (AttributeError, OSError):
+        pass
+
+
+def collect_windows(visible_only: bool = False) -> list[WindowInfo]:
+    """Enumerate top-level windows. Never raises on a single unreadable window."""
+    _enable_dpi_awareness()
+    rows: list[WindowInfo] = []
+    cache: dict[int, tuple[str | None, str | None, int | None]] = {}
+
+    def callback(hwnd, _lparam):
+        try:
+            info = _read_window(hwnd, cache)
+        except Exception:  # a window can vanish mid-enumeration
+            return True
+        if visible_only and not info.visible:
+            return True
+        rows.append(info)
+        return True
+
+    enum_proc = _WNDENUMPROC(callback)
+    _user32.EnumWindows(enum_proc, 0)
+    return rows
+
+
+def _as_list(value) -> list[str]:
+    if value is None:
+        return []
+    if isinstance(value, str):
+        return [value]
+    return [str(item) for item in value]
+
+
+def _class_matches(class_name: str, configured) -> bool:
+    return class_name in _as_list(configured)
+
+
+def _exe_matches(exe_name: str, patterns: Sequence[str]) -> bool:
+    lowered = exe_name.lower()
+    return any(fnmatch.fnmatchcase(lowered, pattern.lower()) for pattern in patterns)
+
+
+def evaluate(window: WindowInfo, config: dict) -> str | None:
+    """Return None when the window is a match, else a short rejection reason."""
+    if not _class_matches(window.class_name, config.get("window_class", DETECTION_DEFAULTS["window_class"])):
+        return "class"
+    if not window.visible:
+        return "not_visible"
+    min_width = int(config.get("min_width", DETECTION_DEFAULTS["min_width"]))
+    min_height = int(config.get("min_height", DETECTION_DEFAULTS["min_height"]))
+    if window.width < min_width or window.height < min_height:
+        return f"too_small({window.width}x{window.height})"
+    if not window.exe_name:
+        return "exe_unknown"
+    allow = _as_list(config.get("exe_allow", DETECTION_DEFAULTS["exe_allow"]))
+    deny = _as_list(config.get("exe_deny", DETECTION_DEFAULTS["exe_deny"]))
+    if _exe_matches(window.exe_name, deny):
+        return "exe_denied"
+    if not _exe_matches(window.exe_name, allow):
+        return "exe_not_allowed"
+    caption = config.get("caption_regex")
+    if caption:
+        if not re.search(caption, window.title):
+            return "caption_mismatch"
+    return None
+
+
+def select_window(windows: Iterable[WindowInfo], config: dict) -> Selection:
+    """Pick the largest matching window; report the rest with their reason."""
+    matched: list[WindowInfo] = []
+    rejected: list[tuple[WindowInfo, str]] = []
+    for window in windows:
+        reason = evaluate(window, config)
+        if reason is None:
+            matched.append(window)
+        else:
+            rejected.append((window, reason))
+    matched.sort(key=lambda item: (-item.area, item.hwnd))
+    return Selection(window=matched[0] if matched else None, matched=matched, rejected=rejected)
+
+
+def describe(window: WindowInfo) -> str:
+    """One-line log form for a window."""
+    return (
+        f"hwnd={window.hwnd} class={window.class_name!r} pid={window.pid} "
+        f'exe="{window.exe_name or "?"}" {window.width}x{window.height} '
+        f"title={window.title!r}"
+    )
+
+
+def probe_lines(windows: Sequence[WindowInfo]) -> list[str]:
+    """hwnd | class | pid | exe path | WxH | title for every visible window."""
+    lines = []
+    for window in windows:
+        lines.append(
+            " | ".join(
+                (
+                    str(window.hwnd),
+                    window.class_name or "-",
+                    str(window.pid),
+                    window.exe_path or "-",
+                    f"{window.width}x{window.height}",
+                    window.title,
+                )
+            )
+        )
+    return lines
+
+
+def _configure_streams() -> None:
+    """Make console output survive titles that are not in the console code page."""
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is None:
+            continue
+        try:
+            reconfigure(encoding="utf-8", errors="replace")
+        except (ValueError, OSError):
+            pass
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    _configure_streams()
+    parser = argparse.ArgumentParser(description="Dump the top-level windows on this desktop.")
+    parser.add_argument("--probe", action="store_true", help="print every visible window (default action)")
+    parser.add_argument("--all", action="store_true", help="include hidden windows")
+    args = parser.parse_args(argv)
+    windows = collect_windows(visible_only=not args.all)
+    for line in probe_lines(windows):
+        print(line)
+    print(f"-- {len(windows)} window(s)", file=sys.stderr)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

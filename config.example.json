@@ -1,0 +1,28 @@
+{
+  "client_id": "1445160676522856458",
+  "profile": "official",
+  "activity": {
+    "details": "Story Mode",
+    "state": null,
+    "large_image": null,
+    "large_text": "Grand Theft Auto VI"
+  },
+  "detection": {
+    "window_class": ["larp", "sgaWindowClass"],
+    "exe_allow": ["larp*.exe"],
+    "exe_deny": ["larp-launcher.exe"],
+    "caption_regex": null,
+    "min_width": 640,
+    "min_height": 360,
+    "poll_seconds": 2.0
+  },
+  "rpc": {
+    "pipe_name": null,
+    "keepalive_seconds": 15
+  },
+  "log": {
+    "path": "logs/bridge.log",
+    "max_bytes": 1048576,
+    "keep": 3
+  }
+}
