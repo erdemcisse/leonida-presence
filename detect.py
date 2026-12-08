@@ -287,6 +287,24 @@ def class_candidates(rejected: Iterable[tuple[WindowInfo, str]], config: dict) -
     return found
 
 
+def near_misses(windows: Iterable[WindowInfo], config: dict) -> list[WindowInfo]:
+    """Visible windows of an allowed, non-denied exe whose class is not listed, at any size (report only)."""
+    classes = _as_list(config.get("window_class", DETECTION_DEFAULTS["window_class"]))
+    allow = _as_list(config.get("exe_allow", DETECTION_DEFAULTS["exe_allow"]))
+    deny = _as_list(config.get("exe_deny", DETECTION_DEFAULTS["exe_deny"]))
+    found = [
+        window
+        for window in windows
+        if window.visible
+        and window.class_name not in classes
+        and window.exe_name
+        and not _exe_matches(window.exe_name, deny)
+        and _exe_matches(window.exe_name, allow)
+    ]
+    found.sort(key=lambda item: (-item.area, item.hwnd))
+    return found
+
+
 def describe(window: WindowInfo) -> str:
     """One-line log form for a window."""
     return (

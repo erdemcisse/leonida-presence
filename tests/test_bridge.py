@@ -709,5 +709,84 @@ class BridgeIdentityTests(unittest.TestCase):
             child.wait()
 
 
+def probe_window(
+    class_name: str,
+    exe_name: str | None = "larp.exe",
+    width: int = 1920,
+    height: int = 1080,
+    visible: bool = True,
+    hwnd: int = 123456,
+) -> detect.WindowInfo:
+    return detect.WindowInfo(
+        hwnd=hwnd,
+        class_name=class_name,
+        title="title",
+        pid=4242,
+        visible=visible,
+        width=width,
+        height=height,
+        exe_path=f"C:\\Games\\{exe_name}" if exe_name else None,
+        exe_name=exe_name,
+        created_ms=1,
+    )
+
+
+class ProbeNearMissTests(unittest.TestCase):
+    """--probe reports allowed-exe windows whose class is not listed; selection stays unchanged."""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.tmp.name)
+        self.addCleanup(self.tmp.cleanup)
+        self.config_path = self.dir / "config.json"
+        self.config_path.write_text("{}", encoding="utf-8")
+
+    def probe(self, windows: list[detect.WindowInfo]) -> list[str]:
+        def collect(visible_only: bool = False) -> list[detect.WindowInfo]:
+            return [w for w in windows if w.visible or not visible_only]
+
+        out = io.StringIO()
+        with mock.patch.object(bridge.detect, "collect_windows", collect), contextlib.redirect_stdout(out):
+            code = bridge.cmd_probe(self.config_path)
+        self.assertEqual(code, 0)
+        return out.getvalue().splitlines()
+
+    @staticmethod
+    def near_misses(lines: list[str]) -> list[str]:
+        return [line for line in lines if line.startswith("-- near miss:")]
+
+    def test_probe_names_an_unlisted_class_once(self) -> None:
+        lines = self.probe([probe_window("SomeNewClass")])
+        self.assertEqual(self.near_misses(lines), ["-- near miss: class 'SomeNewClass' exe=larp.exe 1920x1080 hwnd=123456"])
+        self.assertIn('   add "SomeNewClass" to detection.window_class if this is the game', lines)
+        self.assertIn("-- no window matches the detection config", lines, "a near miss must not become selectable")
+
+    def test_probe_ignores_a_denied_exe(self) -> None:
+        self.assertEqual(self.near_misses(self.probe([probe_window("SomeNewClass", exe_name="larp-launcher.exe")])), [])
+
+    def test_probe_ignores_a_listed_class(self) -> None:
+        lines = self.probe([probe_window("sgaWindowClass")])
+        self.assertEqual(self.near_misses(lines), [])
+        self.assertTrue(any(line.startswith("-- selected: ") for line in lines), lines)
+
+    def test_probe_reports_a_small_allowed_window_as_a_near_miss(self) -> None:
+        lines = self.probe([probe_window("SomeNewClass", width=300, height=200)])
+        self.assertEqual(self.near_misses(lines), ["-- near miss: class 'SomeNewClass' exe=larp.exe 300x200 hwnd=123456"])
+
+    def test_probe_leaves_hidden_windows_out(self) -> None:
+        self.assertEqual(self.near_misses(self.probe([probe_window("SomeNewClass", visible=False)])), [])
+
+    def test_probe_output_is_unchanged_without_near_misses(self) -> None:
+        lines = self.probe([probe_window("Notepad", exe_name="notepad.exe")])
+        self.assertEqual(
+            lines,
+            [
+                "123456 | Notepad | 4242 | C:\\Games\\notepad.exe | 1920x1080 | title",
+                "-- 1 visible window(s)",
+                "-- no window matches the detection config",
+            ],
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

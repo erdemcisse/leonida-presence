@@ -757,6 +757,12 @@ def cmd_probe(config_path: Path) -> int:
     for window, reason in selection.rejected:
         if window.class_name in detect._as_list(cfg["detection"].get("window_class")):
             print(f"-- rejected ({reason}): {detect.describe(window)}")
+    for window in detect.near_misses(windows, cfg["detection"]):
+        print(
+            f"-- near miss: class {window.class_name!r} exe={window.exe_name} "
+            f"{window.width}x{window.height} hwnd={window.hwnd}"
+        )
+        print(f'   add "{window.class_name}" to detection.window_class if this is the game')
     return 0
 
 
