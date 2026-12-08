@@ -19,7 +19,8 @@ CI and no git remote (`git remote -v` prints nothing), so Python 3.11 and 3.12 a
 **Status:** v0.1. Detection is verified against one running runtime build (4.0.4), and the frames are verified
 byte-for-byte against a fake named pipe and a dry-run client. **No Discord client has run against it yet**, so
 whether Discord shows the card is unverified; the log, including the gates that have not run, is in
-[docs/EVIDENCE.md](docs/EVIDENCE.md).
+[docs/EVIDENCE.md](docs/EVIDENCE.md). The steps for checking it against a real Discord client are in
+[docs/VERIFY-LIVE.md](docs/VERIFY-LIVE.md) (written, not yet run).
 
 ## What you get
 

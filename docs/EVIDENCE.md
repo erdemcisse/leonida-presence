@@ -52,6 +52,7 @@ handover and is 90 now. Rows 1–20 are unchanged.
 | 26 | `stop` cannot kill a process that reused the bridge's pid | unit tests `test_stop_never_kills_a_reused_pid`, `test_status_reports_a_reused_pid_as_stale`, `test_old_state_without_creation_time_is_stale`, `test_stop_kills_only_the_recorded_bridge` (real child process) | pass (row 21). Before the fix `cmd_stop` checked only that *some* process held the pid |
 | 27 | Keepalive, retry-once after an asset rejection, backoff after any other rejection, re-`SET` after reconnect, stable timer with an unknown start time | `SendTests` in `tests/test_bridge.py` (fake clock, recording client) | pass (row 21). This proves the bridge's schedule and frames, **not** that Discord accepts them |
 | 28 | The Startup shortcut still points here | read the `.lnk` with `WScript.Shell` | `…\Python313\pythonw.exe | "E:\Backup\presence\bridge.py" | E:\Backup\presence\` (unchanged; not touched by tests) |
+| 29 | `--probe` with the near-miss section (commit `2a0c2cd`) on this desktop, game closed | `python bridge.py --probe`; `python detect.py --probe` | exit 0; 21 window rows (titles not copied here: they name private browser tabs), then `-- 21 visible window(s)`, `-- no window matches the detection config`, and **no** `-- near miss` line (no `larp*.exe` is running); `detect.py --probe` exit 0, `-- 21 window(s)`. The near-miss lines themselves are proven only by `ProbeNearMissTests` (synthetic windows), not on a real new build |
 
 ## Accepted risk — 2026-12-08
 
