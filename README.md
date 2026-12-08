@@ -29,6 +29,10 @@ checklist for repeating the live pass is [docs/VERIFY-LIVE.md](docs/VERIFY-LIVE.
 
 ## What you get
 
+![The card on a Discord profile: Playing, Grand Theft Auto VI, Story Mode, 1:43](docs/card.png)
+
+That is a real card from the `official` profile, card cropped, nothing else edited (`docs/EVIDENCE.md` row 42).
+
 | | Verified offline | Needs a live Discord client |
 |---|---|---|
 | Presence card — profile, member list, "Playing…" | exact `SET_ACTIVITY` frames (fake pipe, dry run) | whether the card appears |
