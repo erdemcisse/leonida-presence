@@ -17,10 +17,10 @@ anything, or talk to the network.
 
 **Testing:** the test suite has been run only on the author's Windows 11 machine with Python 3.13, and the exe
 build only on that machine, with PyInstaller 6.22.3. Python 3.11 and 3.12 are the intended minimum, not measured
-targets. The `release` workflow builds the exe from a `v*` tag (see [Releases](../../releases) for the result of
-the latest run).
+targets. The `release` workflow builds the exe from a `v*` tag: the `v0.1` run built and attached it, and the
+downloaded artefact was smoke-tested here (`docs/EVIDENCE.md` row 44).
 
-**Status:** v0.1, run against a real client. On 2026-12-08 the `official` profile rendered a card on the author's
+**Status:** v0.1 released — [Releases](https://github.com/erdemcisse/leonida-presence/releases) carries the exe built by the `release` workflow. Run against a real client. On 2026-12-08 the `official` profile rendered a card on the author's
 profile: pipe `discord-ipc-0`, handshake accepted, the card cleared 21 ms after the game window closed and came
 back when the game was restarted, and it cleared on `presence.cmd stop` as well (`docs/EVIDENCE.md`, rows 30–34
 and 40–43). Detection is measured on one runtime build
