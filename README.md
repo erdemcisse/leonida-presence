@@ -25,6 +25,17 @@ community build on Windows.
 The exe is not signed, so Windows SmartScreen may warn the first time: **More info → Run anyway**. If you would
 rather not, [run it from source](#run-from-source).
 
+**Virus scan (v0.2.0, 2026-12-08).** VirusTotal results for the exact release files:
+
+| File | SHA-256 | Result |
+|---|---|---|
+| [`LeonidaPresence-win64.zip`](https://www.virustotal.com/gui/file/496df8815ef1c5919ebecc6d395831b31b002d595d220114b741dbd5cf2d66d5) | `496df881…2d66d5` | 0 of 62 engines flag it (11 could not scan it) |
+| [`GTA6Presence.exe`](https://www.virustotal.com/gui/file/e986996fbc56b28f063db1b9a9007d0748da33f810cdf85171f28a2c1809afbb) inside it | `e986996f…09afbb` | 1 of 69: CrowdStrike Falcon, a 60% machine-learning guess |
+
+Unsigned exes built with PyInstaller often get a guess like this. The exe is built from this repo's source by
+the [release workflow](.github/workflows/release.yml), and you can check the hash of your download with
+`Get-FileHash LeonidaPresence-win64.zip`.
+
 ## Two Discord settings you must turn on
 
 In the Discord **desktop** app (the browser and mobile apps cannot be reached by local programs):
