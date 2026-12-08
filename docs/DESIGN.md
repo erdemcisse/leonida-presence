@@ -47,11 +47,11 @@ This path needs no OAuth, no bot token, no Discord login, and no network access:
 | `profile` | `client_id` | Payload extras | Result |
 |---|---|---|---|
 | `own` | application id created by the user | `name: "Grand Theft Auto VI"` + `assets.large_image` | full card, user's own uploaded art |
-| `official` | Discord's own entry `1445160676522856458` | none | correct name; the client draws its own cover art for the app id (EVIDENCE row 42), while asset keys of ours would 404 |
+| `official` | Discord's own entry `1445160676522856458` | none | correct name; the client draws its own cover art for the app id (seen in a live run), while asset keys of ours would 404 |
 
 `name` is documented to override the displayed application name, which is why the `own` profile can show the
 exact title even when the application the user created is called something else. Which profile renders best is
-settled live in `docs/EVIDENCE.md` (gate E1), not by assumption.
+settled by a live run, not by assumption; `own` has not been tested live yet.
 
 ## 4. Detection design
 
@@ -63,8 +63,9 @@ second). The title changes constantly, so only the window class is a usable sign
 `detect.py --probe` found exactly one such window (pid 25072, `larp.exe`, 2560×1439) and zero windows of class
 `larp`; the string `sgaWindowClass` does not appear in `larp.exe`, so the name is built at run time and may
 differ per runtime. Detection therefore accepts a **list** (`["larp", "sgaWindowClass"]` by default) and only
-ever matches a window whose class is in that list *and* whose executable passes the allow/deny rules. Full
-evidence, and the retraction of the earlier "string found in 23 executables" claim: `docs/EVIDENCE.md`.
+ever matches a window whose class is in that list *and* whose executable passes the allow/deny rules. An
+earlier claim that `larp` was "found in 23 executables" only counted a string in the binaries, not a registered
+window class, and was withdrawn.
 
 Selection order applies **deny before allow**:
 
@@ -83,7 +84,7 @@ window disappears the card is cleared immediately.
 The bridge never reads, bundles or downloads game artwork. A Discord application's asset must be uploaded by
 whoever owns that application, so:
 
-- `profile: "official"` sends no art; the client drew its own cover in the live run (EVIDENCE row 42),
+- `profile: "official"` sends no art; the client drew its own cover in the live run,
 - `profile: "own"` shows the image the user uploaded to their own app under their own responsibility.
 
 No Rockstar Games or Take-Two asset is distributed with this project. The repository ships code, a JSON config
@@ -123,7 +124,7 @@ and a fake clock. *(Corrected 2026-12-08: this paragraph used to say they were "
 was ever recorded, and none was possible without a Discord client.)*
 
 What no test here can show is that the real Discord client **accepts** these frames: the fake named pipe proves
-framing only. That needs the live gates in `docs/EVIDENCE.md`.
+framing only. That needs a run against the real client.
 
 ## 9. Open questions
 

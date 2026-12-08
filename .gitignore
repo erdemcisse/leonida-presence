@@ -25,3 +25,6 @@ dist/
 # Windows
 Thumbs.db
 desktop.ini
+
+# Internal working notes (plan, evidence log, live checklist), kept local only.
+notes/

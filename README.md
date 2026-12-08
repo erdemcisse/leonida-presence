@@ -5,7 +5,7 @@ community build on Windows.
 
 ![The card on a Discord profile: Playing, Grand Theft Auto VI, Story Mode, 1:43](docs/card.png)
 
-*A real card from a live run, cropped and otherwise unedited ([evidence](docs/EVIDENCE.md), row 42).*
+*A real card from a live run, cropped and otherwise unedited.*
 
 - **No mods, no injection.** It only looks for the game window and talks to the Discord app on your PC.
 - **Nothing to configure.** It uses Discord's own *Grand Theft Auto VI* entry.
@@ -100,7 +100,7 @@ By default the card shows the art from Discord's own game entry. To use your own
 }
 ```
 
-This `own` profile has not been tested against a live client yet ([checklist](docs/VERIFY-LIVE.md), step 5).
+This `own` profile has not been tested against a live client yet.
 Settings in `config.json` always win over the built-in defaults.
 
 ## Privacy and safety
@@ -120,10 +120,7 @@ It checks the open windows every 2 s. When the game window appears, it sends `SE
 local pipe `\\.\pipe\discord-ipc-N`, re-sends it every 15 s, and clears it when the window closes. Discord can't
 do this by itself because its *Grand Theft Auto VI* entry lists no executables to detect.
 
-- [docs/DESIGN.md](docs/DESIGN.md): the protocol, the detection rules and what was ruled out.
-- [docs/EVIDENCE.md](docs/EVIDENCE.md): every verified claim, with the command that produced it, and the gates
-  still not run.
-- [docs/VERIFY-LIVE.md](docs/VERIFY-LIVE.md): the manual checklist for a live Discord run.
+More detail on the protocol and the detection rules: [docs/DESIGN.md](docs/DESIGN.md).
 
 **Testing:** the test suite has run only on the author's Windows 11 PC with Python 3.13. There is no CI: the
 only workflow builds the release exe from a version tag. Python 3.11 and 3.12 are the intended minimum but

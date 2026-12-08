@@ -38,7 +38,7 @@ GAME_TITLE_HINT = re.compile(r"(?i)\b(americas|grand theft auto)\b")
 
 DETECTION_DEFAULTS = {
     "window_class": ["larp", "sgaWindowClass"],
-    # Executable names of the builds measured on disk (EVIDENCE row 35): larp.exe in
+    # Executable names of the builds found on disk: larp.exe in
     # the larp / larpcity / larp-gimzzy trees, victory.exe and OceanDrive.exe in the
     # oceandrive tree. A build outside this list is still found by its class.
     "exe_allow": ["larp*.exe", "victory.exe", "gimzzy*.exe", "oceandrive*.exe"],

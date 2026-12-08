@@ -64,7 +64,7 @@ class MatcherTable(unittest.TestCase):
         self.assertEqual(detect.evaluate(window, self.config), "class_and_exe")
 
     def test_unlisted_class_matches_on_the_exe_signal(self) -> None:
-        # The oceandrive tree ships victory.exe and OceanDrive.exe (EVIDENCE row 35);
+        # The oceandrive tree ships victory.exe and OceanDrive.exe;
         # a fork with its own class must still work without a config edit.
         window = win(class_name="SomeForkClass", exe_name="victory.exe")
         self.assertIsNone(detect.evaluate(window, self.config))
