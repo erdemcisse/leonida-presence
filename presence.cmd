@@ -21,6 +21,11 @@ if /i "%~1"=="autostart" goto :autostart
 goto :usage
 
 :start
+python "%~dp0bridge.py" --status | findstr /c:"bridge: running" >nul
+if not errorlevel 1 (
+    echo presence: already running.
+    goto :ok
+)
 if not exist "logs" mkdir "logs"
 if exist "logs\stop.flag" del /q "logs\stop.flag"
 start "" wscript.exe //B "%~dp0run-hidden.vbs"

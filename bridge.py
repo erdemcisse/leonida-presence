@@ -35,6 +35,10 @@ STOP_PATH = HERE / "logs" / "stop.flag"
 PRETEND_SECONDS = 60.0
 ERROR_ALREADY_EXISTS = 183
 STOP_TIMEOUT_SECONDS = 12.0
+KILL_WAIT_SECONDS = 3.0
+SEND_BACKOFF_CAP_SECONDS = 60.0
+PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+STILL_ACTIVE = 259
 
 CONFIG_DEFAULTS: dict[str, Any] = {
     "client_id": "1445160676522856458",
@@ -229,11 +233,42 @@ def _read_state(path: Path) -> dict:
     return data if isinstance(data, dict) else {}
 
 
-def _pid_alive(pid: Any) -> bool:
+def _process_has_exited(pid: int) -> bool:
+    """True when the process is gone or finished (a handle held elsewhere can keep a dead pid openable)."""
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.OpenProcess.argtypes = (ctypes.c_uint32, ctypes.c_bool, ctypes.c_uint32)
+    kernel32.OpenProcess.restype = ctypes.c_void_p
+    kernel32.GetExitCodeProcess.argtypes = (ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32))
+    kernel32.GetExitCodeProcess.restype = ctypes.c_bool
+    kernel32.CloseHandle.argtypes = (ctypes.c_void_p,)
+    handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+    if not handle:
+        return True
     try:
-        return detect.process_creation_ms(int(pid)) is not None
+        code = ctypes.c_uint32(0)
+        if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
+            return False
+        return code.value != STILL_ACTIVE
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+def _bridge_alive(state: dict) -> bool:
+    """True only for the process that wrote this state: same pid and the same creation time.
+
+    A state without pid_created_ms (old format) or with a different value is not the bridge:
+    the pid may have been reused by another program after a crash.
+    """
+    recorded = state.get("pid_created_ms")
+    if isinstance(recorded, bool) or not isinstance(recorded, int):
+        return False
+    try:
+        pid = int(state.get("pid"))
     except (TypeError, ValueError):
         return False
+    if detect.process_creation_ms(pid) != recorded:
+        return False
+    return not _process_has_exited(pid)
 
 
 def _resolve_pipe(value: str | None) -> str | None:
@@ -284,6 +319,9 @@ class Bridge:
         self.last_error: str | None = None
         self.next_connect_at = 0.0
         self.backoff = rpc.Backoff()
+        self.keepalive = float(cfg["rpc"].get("keepalive_seconds") or 15)
+        self.send_backoff = rpc.Backoff(start=self.keepalive, cap=max(SEND_BACKOFF_CAP_SECONDS, self.keepalive))
+        self.next_send_at = 0.0
         self.stop_requested = False
         self.stop_at: float | None = None
         self.started_at = _now_iso()
@@ -293,7 +331,11 @@ class Bridge:
         self._announced_pid: int | None = None
         self._others_signature: tuple[int, ...] = ()
         self._pretend_window: detect.WindowInfo | None = None
-        self.keepalive = float(cfg["rpc"].get("keepalive_seconds") or 15)
+        self._own_created_ms: int | None = detect.process_creation_ms(os.getpid())
+        self._fallback_pid: int | None = None
+        self._fallback_started_ms: int | None = None
+        self._logged_state_errors: set[str] = set()
+        self._logged_classes: set[str] = set()
         self.poll = float(cfg["detection"].get("poll_seconds") or 2.0)
 
     # -- state -----------------------------------------------------------
@@ -313,10 +355,11 @@ class Bridge:
         return {
             "running": running,
             "pid": os.getpid(),
+            "pid_created_ms": self._own_created_ms,
             "started_at": self.started_at,
             "pipe": self.pipe,
             "pipe_index": self.pipe_index,
-            "handshake": "ok" if self.pipe else "none",
+            "handshake": "dry-run" if self.dry_run else ("ok" if self.pipe else "none"),
             "last_ack": self.last_ack,
             "last_error": self.last_error,
             "pretend": self.pretend,
@@ -329,8 +372,6 @@ class Bridge:
         blob = json.dumps(payload, ensure_ascii=False, sort_keys=True)
         if blob == self._last_state_blob and running == self._last_state_running:
             return
-        self._last_state_blob = blob
-        self._last_state_running = running
         payload["updated_at"] = _now_iso()
         try:
             self.state_path.parent.mkdir(parents=True, exist_ok=True)
@@ -338,7 +379,13 @@ class Bridge:
             temporary.write_text(json.dumps(payload, ensure_ascii=False, indent=1, sort_keys=True), encoding="utf-8")
             os.replace(temporary, self.state_path)
         except OSError as exc:
-            self.log.debug("cannot write %s: %s", self.state_path, exc)
+            message = str(exc)
+            if message not in self._logged_state_errors:
+                self._logged_state_errors.add(message)
+                self.log.warning("cannot write %s (--status may be stale): %s", self.state_path, message)
+            return
+        self._last_state_blob = blob
+        self._last_state_running = running
 
     # -- connection ------------------------------------------------------
     def ensure_connection(self) -> bool:
@@ -395,6 +442,19 @@ class Bridge:
         self.next_connect_at = time.monotonic() + delay
         self.log.info("reconnect in %.0f s", delay)
 
+    def _transmit(self, pid: int, activity: dict) -> str:
+        nonce = self.client.set_activity(pid, activity)
+        self.client.wait_for_nonce(nonce, timeout=5.0)
+        return nonce
+
+    def _reject(self, exc: rpc.RemoteError) -> None:
+        """A rejected frame: keep the card as it was and wait before the next attempt."""
+        delay = self.send_backoff.next_delay()
+        self.next_send_at = time.monotonic() + delay
+        self.log.error("ERROR frame (verbatim): %s; next retry in %.0f s", json.dumps(exc.raw, ensure_ascii=False), delay)
+        self.log.warning("presence kept: the card stays as it was, this frame was rejected")
+        self.write_state(True)
+
     def _send_activity(self, pid: int, started_ms: int | None) -> bool:
         if not self.ensure_connection():
             return False
@@ -402,28 +462,31 @@ class Bridge:
             return False
         activity = build_activity(self.cfg, started_ms, assets_disabled=self.assets_disabled)
         try:
-            nonce = self.client.set_activity(pid, activity)
-            self.client.wait_for_nonce(nonce, timeout=5.0)
+            nonce = self._transmit(pid, activity)
         except rpc.RemoteError as exc:
             self.last_error = f"ERROR {exc.code}: {exc.message}"
-            self.log.error("ERROR frame (verbatim): %s", json.dumps(exc.raw, ensure_ascii=False))
             if exc.mentions_asset and not self.assets_disabled:
+                self.log.error("ERROR frame (verbatim): %s", json.dumps(exc.raw, ensure_ascii=False))
                 self.assets_disabled = True
                 self.log.warning("Discord rejected the asset; retrying once without the assets block")
                 activity = build_activity(self.cfg, started_ms, assets_disabled=True)
                 try:
-                    nonce = self.client.set_activity(pid, activity)
-                    self.client.wait_for_nonce(nonce, timeout=5.0)
+                    nonce = self._transmit(pid, activity)
+                except rpc.RemoteError as retry_exc:
+                    self.last_error = f"ERROR {retry_exc.code}: {retry_exc.message}"
+                    self._reject(retry_exc)
+                    return False
                 except rpc.RpcError as retry_exc:
                     self._drop_connection(str(retry_exc))
                     return False
             else:
-                self.log.warning("presence kept: the card stays as it was, this frame was rejected")
-                self.write_state(True)
+                self._reject(exc)
                 return False
         except rpc.RpcError as exc:
             self._drop_connection(str(exc))
             return False
+        self.send_backoff.reset()
+        self.next_send_at = 0.0
         self.current_pid = pid
         self.activity_set = True
         self.last_send = time.monotonic()
@@ -480,6 +543,7 @@ class Bridge:
             return self._pretend_window
         selection = detect.select_window(detect.collect_windows(visible_only=False), detection)
         if selection.window is None:
+            self._log_class_candidates(selection, detection)
             if not self._logged_no_window:
                 counts: dict[str, int] = {}
                 for _window, reason in selection.rejected:
@@ -496,6 +560,37 @@ class Bridge:
                 self.log.info("also matched, ignored because it is smaller: %s", detect.describe(other))
         return selection.window
 
+    def _log_class_candidates(self, selection: detect.Selection, detection: dict) -> None:
+        find_candidates = getattr(detect, "class_candidates", None)
+        if find_candidates is None:
+            return
+        for window in find_candidates(selection.rejected, detection):
+            if window.class_name in self._logged_classes:
+                continue
+            self._logged_classes.add(window.class_name)
+            self.log.warning(
+                "%s window with unlisted class %r ignored; add it to detection.window_class if this is the game (hwnd=%s, %dx%d)",
+                window.exe_name,
+                window.class_name,
+                window.hwnd,
+                window.width,
+                window.height,
+            )
+
+    def _started_for(self, window: detect.WindowInfo) -> int:
+        """Process start time; with none known, the first-seen time of this pid stays fixed."""
+        if window.created_ms:
+            self._fallback_pid = None
+            return window.created_ms
+        if self._fallback_pid != window.pid or self._fallback_started_ms is None:
+            self._fallback_pid = window.pid
+            self._fallback_started_ms = int(time.time() * 1000)
+            self.log.warning(
+                "process start time of pid %s is unknown; using the time it was first seen for the elapsed timer",
+                window.pid,
+            )
+        return self._fallback_started_ms
+
     def step(self) -> None:
         if self.stop_path.exists():
             self.log.info("stop flag found (%s)", self.stop_path)
@@ -511,16 +606,20 @@ class Bridge:
                 self.activity_set = False
             self.write_state(True)
             return
-        started_ms = window.created_ms or int(time.time() * 1000)
+        started_ms = self._started_for(window)
         if self.current_pid != window.pid:
             if self._announced_pid != window.pid:
                 self._announced_pid = window.pid
+                self.next_send_at = 0.0
+                self.send_backoff.reset()
                 self.log.info("game window: %s", detect.describe(window))
             self.current_pid = None
-            self._send_activity(window.pid, started_ms)
+            if time.monotonic() >= self.next_send_at:
+                self._send_activity(window.pid, started_ms)
             self.write_state(True)
             return
-        if time.monotonic() - self.last_send >= self.keepalive:
+        now = time.monotonic()
+        if now - self.last_send >= self.keepalive and now >= self.next_send_at:
             self._send_activity(window.pid, started_ms)
         self.write_state(True)
 
@@ -591,6 +690,10 @@ class Bridge:
                     self.stop_path.unlink()
             except OSError:
                 pass
+            self.current_window = None
+            if not self.dry_run:  # no live pipe after exit: --status must not report a handshake
+                self.pipe = None
+                self.pipe_index = None
             self.write_state(False)
             self.log.info("bridge stopped")
 
@@ -663,11 +766,11 @@ def cmd_status(state_path: Path = STATE_PATH) -> int:
         print(f"bridge: never ran (no {state_path})")
         return 0
     running_flag = bool(state.get("running"))
-    alive = _pid_alive(state.get("pid"))
+    alive = _bridge_alive(state)
     if running_flag and alive:
         status = "running"
     elif running_flag:
-        status = "not running (state is stale: the process is gone)"
+        status = f"not running (state is stale: pid {state.get('pid')} now belongs to another process or is gone)"
     else:
         status = "not running"
     print(f"bridge: {status} (pid {state.get('pid')}, started {state.get('started_at')})")
@@ -696,7 +799,7 @@ def cmd_status(state_path: Path = STATE_PATH) -> int:
 
 def cmd_stop(state_path: Path = STATE_PATH, stop_path: Path = STOP_PATH) -> int:
     state = _read_state(state_path)
-    if not state or not state.get("running") or not _pid_alive(state.get("pid")):
+    if not state or not state.get("running") or not _bridge_alive(state):
         try:
             if stop_path.exists():
                 stop_path.unlink()
@@ -716,15 +819,28 @@ def cmd_stop(state_path: Path = STATE_PATH, stop_path: Path = STOP_PATH) -> int:
             else:
                 print("bridge: stopped (no activity had been set)")
             return 0
+        if not _bridge_alive(state):
+            print("bridge: process ended without updating its state")
+            return 0
         time.sleep(0.25)
     pid = state.get("pid")
-    if pid and _pid_alive(pid):
+    if _bridge_alive(state):  # identity re-checked right before the kill
         print(f"bridge: no clean exit after {STOP_TIMEOUT_SECONDS:.0f} s, terminating pid {pid}")
         try:
             subprocess.run(["taskkill", "/F", "/PID", str(pid)], capture_output=True, text=True, check=False)
         except OSError as exc:
             print(f"taskkill failed: {exc}")
-    return 0 if not _pid_alive(pid) else 1
+        gone_by = time.monotonic() + KILL_WAIT_SECONDS
+        while _bridge_alive(state) and time.monotonic() < gone_by:
+            time.sleep(0.1)
+    if _bridge_alive(state):
+        return 1
+    try:
+        if stop_path.exists():
+            stop_path.unlink()
+    except OSError:
+        pass
+    return 0
 
 
 def _install_signal_handlers(bridge: Bridge) -> None:
