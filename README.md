@@ -16,9 +16,9 @@ community build on Windows.
 
 ## Quick start
 
-1. Open the latest [release](https://github.com/erdemcisse/leonida-presence/releases/latest) and download
-   **every file** (`GTA6Presence.exe`, `Start.cmd`, `Stop.cmd`, `presence.cmd`, `run-hidden.vbs`) into one
-   folder. Newer releases ship them as one `LeonidaPresence-win64.zip`; unzip it into a folder.
+1. Download **`LeonidaPresence-win64.zip`** from the latest
+   [release](https://github.com/erdemcisse/leonida-presence/releases/latest) and unzip it into a folder.
+   Keep everything in it together, including the `_internal` folder.
 2. In Discord, turn on the two settings below.
 3. Double-click **`Start.cmd`**, then start the game. Double-click **`Stop.cmd`** to clear the card.
 
@@ -64,7 +64,7 @@ The log is `logs\bridge.log`, next to the exe.
 | Symptom | Fix |
 |---|---|
 | Nothing appears, no errors | one of the two Discord settings is off, or your status is *Invisible* |
-| `presence.cmd is not recognized` | download all five release files into the same folder |
+| `presence.cmd is not recognized` or the exe will not start | unzip the whole zip into one folder; don't move `GTA6Presence.exe` out of it |
 | Game runs but no card | run `presence.cmd probe` with the game open and add the class or exe it names to `config.json` |
 | Card stays after the game closed | the watcher was killed; run `Stop.cmd`, then `Start.cmd` |
 | Stopped working after a Discord update | run `Stop.cmd`, then `Start.cmd` |
