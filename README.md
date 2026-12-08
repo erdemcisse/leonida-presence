@@ -13,6 +13,9 @@ anything, or talk to the network.
 
 **Platform:** Windows 10/11 · **Python:** 3.11+ · **Dependencies:** none (standard library only)
 
+**Testing:** the test suite has been run only on the author's Windows 11 machine with Python 3.13; there is no
+CI and no git remote (`git remote -v` prints nothing), so Python 3.11 and 3.12 are the intended minimum but untested.
+
 **Status:** v0.1. Detection is verified against one running runtime build (4.0.4), and the frames are verified
 byte-for-byte against a fake named pipe and a dry-run client. **No Discord client has run against it yet**, so
 whether Discord shows the card is unverified; the log, including the gates that have not run, is in
