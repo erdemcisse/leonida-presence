@@ -23,7 +23,7 @@ if errorlevel 1 (
     goto :fail
 )
 
-python -m PyInstaller --noconfirm --clean --onefile --name GTA6Presence bridge.py
+python -m PyInstaller --noconfirm --clean --onefile --noupx --version-file version_info.txt --name GTA6Presence bridge.py
 if errorlevel 1 goto :fail
 if not exist "dist\GTA6Presence.exe" (
     echo build: PyInstaller finished but dist\GTA6Presence.exe is missing.
