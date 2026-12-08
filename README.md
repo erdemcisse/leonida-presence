@@ -214,26 +214,5 @@ in [docs/EVIDENCE.md](docs/EVIDENCE.md).
 
 ## License
 
-GNU General Public License v3.0 — the full text is in [LICENSE](LICENSE).
-
-In plain words: you can run, study, share and modify this program, and you can redistribute it or a modified
-version, as long as the source stays available under the same licence and you keep the copyright and warranty
-notices. There is no warranty. If you ship the exe in a bundle, ship the source too.
-
-This project is not affiliated with Rockstar Games, Take-Two Interactive or Discord, and no game file or game
-artwork is distributed with it.
-
-```
-Copyright (C) 2026 erdemcisse
-
-This program is free software: you can redistribute it and/or modify it under the terms of the GNU General
-Public License as published by the Free Software Foundation, either version 3 of the License, or (at your
-option) any later version.
-
-This program is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the
-implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU General Public License
-for more details.
-
-You should have received a copy of the GNU General Public License along with this program. If not, see
-<https://www.gnu.org/licenses/>.
-```
+[GPL-3.0](LICENSE) © 2026 erdemcisse. Not affiliated with Rockstar Games, Take-Two Interactive or
+Discord; no game files or artwork are distributed.
