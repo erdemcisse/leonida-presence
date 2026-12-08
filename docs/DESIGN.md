@@ -105,17 +105,25 @@ template and documentation only.
 | Game crashes | window disappears → card cleared within one poll interval |
 | Bridge restarted mid-session | card restored on the next poll; no duplicate updates |
 | Two bridge instances | named mutex `Global\gta6-presence-bridge`; the second exits with a clear message |
-| Invalid asset key | Discord answers `ERROR` on the frame; logged with the rejected field, presence keeps running |
+| Invalid asset key | Discord answers `ERROR` naming the asset; the frame is logged verbatim, `assets` is stripped and the frame retried once; a second rejection is logged, not looped |
+| Any other rejected frame | logged verbatim at ERROR; the same frame is retried after a growing delay (keepalive → 60 s), never every poll |
+| Bridge crashed, pid reused | `state.json` carries the bridge's process creation time; `status`/`stop` trust the pid only when it still matches, so `stop` never kills another program |
 
 ## 8. Testing strategy
 
 The parts that matter can be tested without Discord: a fake named-pipe server in `tests/` accepts one client,
-decodes HANDSHAKE and FRAME, and asserts the exact JSON the bridge emits (`name`, `assets`, `pid`, nonce
-uniqueness, `activity: null` on exit). Window detection is exercised against a synthetic window list, and the
+decodes HANDSHAKE and FRAME, and asserts the exact JSON `rpc.py` writes (handshake, `SET_ACTIVITY` with `name`,
+`assets`, `pid`, the nonce echo). Nonce uniqueness and `activity: null` on exit are asserted on the dry-run client
+(`tests/test_bridge.py`, `DryRunTests`), not on the pipe. Window detection is exercised against a synthetic window list, and the
 bridge prints its payload through a dry-run client, so the whole loop runs with no Discord present.
 
-Not covered by a test, and checked by hand only: the 15 s keepalive cadence, the retry-once rule after an asset
-rejection, and a re-`SET` after reconnecting.
+The 15 s keepalive cadence, the retry-once rule after an asset rejection, the backoff after any other rejection and
+a re-`SET` after reconnecting are covered by `tests/test_bridge.py` (`SendTests`) against a recording fake client
+and a fake clock. *(Corrected 2026-12-08: this paragraph used to say they were "checked by hand"; no hand check
+was ever recorded, and none was possible without a Discord client.)*
+
+What no test here can show is that the real Discord client **accepts** these frames: the fake named pipe proves
+framing only. That needs the live gates in `docs/EVIDENCE.md`.
 
 ## 9. Open questions
 

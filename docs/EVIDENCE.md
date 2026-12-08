@@ -37,6 +37,31 @@ each row names the exact command, so every one of them can be re-run.
 | 20 | A raising poll is logged, not fatal | `min_width: "wide"`, `python bridge.py --config … --once` | exit **1**; the log carries `ERROR poll failed; retrying after the reconnect delay` plus the full traceback ending `ValueError: invalid literal for int() with base 10: 'wide'`; in daemon mode the loop continues (unit test `test_a_failing_poll_is_logged_and_the_loop_continues`) |
 | 18 | A second bridge refuses instead of double-posting | bridge started hidden (`pythonw.exe` 28212), then `python bridge.py --dry-run --pretend-running --once` | exit **3**, stderr `bridge: already running (mutex Global\gta6-presence-bridge)`, log `second instance refused: mutex … is held`; `presence.cmd stop` then left no `pythonw.exe` |
 
+### Phase 2 runs — 2026-12-08 (after commits `47dd8ad`, `ded40d5`, `4917ca2`)
+
+Game closed, Discord not running. Row 14's count (63) was correct when recorded; the suite had grown to 69 by the
+handover and is 90 now. Rows 1–20 are unchanged.
+
+| # | Claim | Method | Result |
+|---|---|---|---|
+| 21 | The tree compiles and the suite is green with no skips | `python -m compileall -q .`; `python -m unittest discover -s tests` | `COMPILE_EXIT=0`; `Ran 90 tests … OK`, exit 0; `-v` output has 0 lines ending `skipped`/`FAIL`/`ERROR` (test_rpc 24, test_detect 19, test_bridge 47) |
+| 22 | The dry run prints a set frame then a clear frame, and `config.json` (`profile: official`) wins over the code default | `python bridge.py --dry-run --pretend-running --once` | exit 0; `{"cmd": "SET_ACTIVITY", "args": {"pid": 26000, "activity": {"type": 0, "details": "Story Mode", "timestamps": {"start": 1796695628993}, "status_display_type": 0}}, "nonce": "f7f94c78-…"}` then `{"cmd": "SET_ACTIVITY", "args": {"pid": 26000, "activity": null}, "nonce": "2eeff09e-…"}`; log `profile=official`; no `name`/`assets` (official profile) |
+| 23 | With the game closed, nothing is selected | `python bridge.py --probe` | exit 0; `-- 21 visible window(s)`, `-- no window matches the detection config` |
+| 24 | `--status` after a dry run claims no handshake and no game | `python bridge.py --status` | exit 0; `bridge: not running (pid 26000, …)`, `handshake: dry-run`, `game: none detected` (before the fix it printed `handshake: ok` and the pretend window) |
+| 25 | Start, a second start, status and stop behave and leave nothing behind | `.\presence.cmd start` ×2, `status`, `stop`, then `tasklist /FI "IMAGENAME eq pythonw.exe" /NH` | first start exit 0 `presence: started in the background …`; second start exit 0 `presence: already running.` (no second process); status `bridge: running (pid 21992, …)`, `game: none detected`; stop exit 0 in 0.4 s `bridge: stopped (no activity had been set)`; tasklist `No tasks are running …`; status after `bridge: not running (pid 21992, …)` |
+| 26 | `stop` cannot kill a process that reused the bridge's pid | unit tests `test_stop_never_kills_a_reused_pid`, `test_status_reports_a_reused_pid_as_stale`, `test_old_state_without_creation_time_is_stale`, `test_stop_kills_only_the_recorded_bridge` (real child process) | pass (row 21). Before the fix `cmd_stop` checked only that *some* process held the pid |
+| 27 | Keepalive, retry-once after an asset rejection, backoff after any other rejection, re-`SET` after reconnect, stable timer with an unknown start time | `SendTests` in `tests/test_bridge.py` (fake clock, recording client) | pass (row 21). This proves the bridge's schedule and frames, **not** that Discord accepts them |
+| 28 | The Startup shortcut still points here | read the `.lnk` with `WScript.Shell` | `…\Python313\pythonw.exe | "E:\Backup\presence\bridge.py" | E:\Backup\presence\` (unchanged; not touched by tests) |
+
+## Accepted risk — 2026-12-08
+
+| Item | Why it stays open | What limits it |
+|---|---|---|
+| Client acceptance of every frame (E1, G2–G5) | no Discord client and no user-created application id on this machine | framing is proven on a fake pipe (`test_rpc`) and the dry-run client; the live gates below stay **not run** |
+| `detection.window_class` measured on build 4.0.4 only | no other runtime build was run | the bridge now logs, once per class, a `larp*.exe` window whose class is not listed (`detect.class_candidates`, `test_unlisted_game_class_is_logged_once`) |
+| The exact wording of Discord's asset `ERROR` | never observed from a real client | `mentions_asset` matches `asset`/`image` only; an unmatched asset error is backed off and logged verbatim, not looped |
+| `presence.cmd start` waits ~3 s before checking | a bridge that dies after the check is reported as started | the death is in `logs\bridge.log`; `status` then says `not running` |
+
 ## Retraction — row 6
 
 The original claim was: *"The runtime windows are identifiable by class name — a UTF-16 scan of the executables
@@ -68,7 +93,7 @@ a gate that was not run stays empty.
 | Gate | Scenario | Expected observation | Recorded |
 |---|---|---|---|
 | E1 | `--pretend-running` with `profile: "own"`, then `profile: "official"` | which of the two renders a card, and whether the `name` override is respected | **not run** — `Discord.exe` absent (row 11) and no user-created app id exists on this machine; only Discord's own `1445160676522856458` is configured. Both payload shapes are verified on the dry-run client (row 13); *which* one renders needs the client. |
-| G1 | `python bridge.py --help`, `--probe`, import of every module | no traceback; `--probe` lists windows with class, pid, exe | **passed** — `--probe` exit 0 with the row of row 9; `compileall` and test discovery import `detect`, `rpc`, `bridge` with no traceback (row 14) |
+| G1 (here: imports/probe — **not** the BRIEF's G1, which is the card's identity and is E1 above, not run) | `python bridge.py --help`, `--probe`, import of every module | no traceback; `--probe` lists windows with class, pid, exe | **passed** — `--probe` exit 0 with the row of row 9; `compileall` and test discovery import `detect`, `rpc`, `bridge` with no traceback (row 14) |
 | G2 | bridge started with Discord open | log names the pipe it found and the handshake acknowledgement | **not run** — no client. The failure path is recorded instead: the log names all ten pipes and backs off 2 s → 4 s (row 15) |
 | G3 | `--pretend-running` for 60 s | a card appears for the viewer (`name` redacted) | **not run** — no client |
 | G4 | real game window opened, then closed | card appears while the window exists, clears within one poll after it closes | **half** — detection and the process-start timestamp are verified live (rows 9, 10, 15, 17); the exit frame `activity: null` is verified on the dry-run client (row 13); card visibility is unobservable without a client |

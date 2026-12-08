@@ -1,7 +1,7 @@
 # GTA VI Discord Presence
 
-Shows **Playing Grand Theft Auto VI** on your Discord profile while you play, with the cover art, the elapsed
-timer, and nothing else running in your game.
+Aims to show **Playing Grand Theft Auto VI** on your Discord profile while you play, with the elapsed timer and
+(on `profile: "own"`) your own uploaded art, and nothing else running in your game.
 
 Discord already has a game entry called *Grand Theft Auto VI* — but it ships with an **empty executable list**,
 so Discord can never detect it on its own and your status stays blank. This tool fills that gap: it watches for
@@ -13,17 +13,19 @@ anything, or talk to the network.
 
 **Platform:** Windows 10/11 · **Python:** 3.11+ · **Dependencies:** none (standard library only)
 
-**Status:** v0.1. The mechanism and detection signals are verified against the runtime binaries; the live
-verification log is in [docs/EVIDENCE.md](docs/EVIDENCE.md).
+**Status:** v0.1. Detection is verified against one running runtime build (4.0.4), and the frames are verified
+byte-for-byte against a fake named pipe and a dry-run client. **No Discord client has run against it yet**, so
+whether Discord shows the card is unverified; the log, including the gates that have not run, is in
+[docs/EVIDENCE.md](docs/EVIDENCE.md).
 
 ## What you get
 
-| | |
-|---|---|
-| ✅ Presence card — profile, member list, "Playing…" | works |
-| ✅ Official name, cover art, elapsed timer | works |
-| ✅ Any runtime build of the same title | detected by window class, not by path |
-| ✅ Survives Discord restarts and game restarts | reconnect loop |
+| | Verified offline | Needs a live Discord client |
+|---|---|---|
+| Presence card — profile, member list, "Playing…" | exact `SET_ACTIVITY` frames (fake pipe, dry run) | whether the card appears |
+| Name, cover art, elapsed timer | `name`/`assets` sent on `profile: "own"`; timer from the game's process start | whether Discord renders them; `official` sends no art |
+| Runtime builds of the same title | window class + `larp*.exe`, measured on build 4.0.4 only; other classes are logged | — |
+| Discord restarts and game restarts | reconnect loop and re-send (unit tests) | recovery against a real client |
 | ❌ Discord's in-game overlay HUD | not possible — Discord's own game entry is marked as not supporting the overlay |
 
 ## Install
@@ -72,6 +74,9 @@ left to Discord. To use your own image:
 
 `profile: "own"` sends the `name` override plus the `assets` block; `profile: "official"` sends neither and
 relies on Discord's record.
+
+**Which setting wins:** the value in `config.json` always wins. The built-in default (`own`) only applies to a key
+missing from `config.json`; `config.example.json` ships `official`, so a copied example runs `official`.
 
 ## Run it in the background
 
