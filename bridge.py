@@ -27,7 +27,13 @@ from typing import Any
 import detect
 import rpc
 
-HERE = Path(__file__).resolve().parent
+
+def _base_dir(frozen: bool, executable: str, module_file: str) -> Path:
+    """The folder the bridge treats as its own: next to the exe when frozen, else next to this file."""
+    return Path(executable if frozen else module_file).resolve().parent
+
+
+HERE = _base_dir(getattr(sys, "frozen", False), sys.executable, __file__)
 APP_NAME = "Grand Theft Auto VI"
 MUTEX_NAME = r"Global\gta6-presence-bridge"
 STATE_PATH = HERE / "logs" / "state.json"
@@ -42,7 +48,9 @@ STILL_ACTIVE = 259
 
 CONFIG_DEFAULTS: dict[str, Any] = {
     "client_id": "1445160676522856458",
-    "profile": "own",
+    # "official": Discord's own game record carries the name, so a fresh unzip shows a card with
+    # no application of your own. "own" needs a client id you created and uploaded art.
+    "profile": "official",
     "activity": {
         "details": "Story Mode",
         "state": None,
@@ -336,6 +344,7 @@ class Bridge:
         self._fallback_started_ms: int | None = None
         self._logged_state_errors: set[str] = set()
         self._logged_classes: set[str] = set()
+        self._logged_hwnds: set[int] = set()
         self.poll = float(cfg["detection"].get("poll_seconds") or 2.0)
 
     # -- state -----------------------------------------------------------
@@ -543,7 +552,7 @@ class Bridge:
             return self._pretend_window
         selection = detect.select_window(detect.collect_windows(visible_only=False), detection)
         if selection.window is None:
-            self._log_class_candidates(selection, detection)
+            self._log_game_like_unmatched(selection, detection)
             if not self._logged_no_window:
                 counts: dict[str, int] = {}
                 for _window, reason in selection.rejected:
@@ -553,6 +562,8 @@ class Bridge:
                 self._logged_no_window = True
             return None
         self._logged_no_window = False
+        if detect.match_reason(selection.window, detection) == "exe":
+            self._log_exe_only_match(selection.window)
         signature = tuple(item.hwnd for item in selection.matched)
         if signature != self._others_signature:
             self._others_signature = signature
@@ -560,21 +571,32 @@ class Bridge:
                 self.log.info("also matched, ignored because it is smaller: %s", detect.describe(other))
         return selection.window
 
-    def _log_class_candidates(self, selection: detect.Selection, detection: dict) -> None:
-        find_candidates = getattr(detect, "class_candidates", None)
-        if find_candidates is None:
+    def _log_exe_only_match(self, window: detect.WindowInfo) -> None:
+        """The card works, but on the weaker of the two signals: say so once per class."""
+        if window.class_name in self._logged_classes:
             return
-        for window in find_candidates(selection.rejected, detection):
-            if window.class_name in self._logged_classes:
+        self._logged_classes.add(window.class_name)
+        self.log.info(
+            "matched by exe only (%s); class %r is not in detection.window_class - add it and the match becomes exact",
+            window.exe_name,
+            window.class_name,
+        )
+
+    def _log_game_like_unmatched(self, selection: detect.Selection, detection: dict) -> None:
+        """A window with a game title that matches neither signal: name what to add."""
+        windows = [window for window, _reason in selection.rejected]
+        for window in detect.game_like_unmatched(windows, detection):
+            if window.hwnd in self._logged_hwnds:
                 continue
-            self._logged_classes.add(window.class_name)
+            self._logged_hwnds.add(window.hwnd)
             self.log.warning(
-                "%s window with unlisted class %r ignored; add it to detection.window_class if this is the game (hwnd=%s, %dx%d)",
-                window.exe_name,
+                "unmatched game-like window: class %r exe %r %dx%d title %r - "
+                "add the class to detection.window_class or the exe to detection.exe_allow",
                 window.class_name,
-                window.hwnd,
+                window.exe_name,
                 window.width,
                 window.height,
+                window.title,
             )
 
     def _started_for(self, window: detect.WindowInfo) -> int:
@@ -753,16 +775,23 @@ def cmd_probe(config_path: Path) -> int:
     if selection.window is None:
         print("-- no window matches the detection config")
     else:
-        print("-- selected: " + detect.describe(selection.window))
+        reason = detect.match_reason(selection.window, cfg["detection"])
+        print(f"-- selected ({reason}): " + detect.describe(selection.window))
     for window, reason in selection.rejected:
         if window.class_name in detect._as_list(cfg["detection"].get("window_class")):
             print(f"-- rejected ({reason}): {detect.describe(window)}")
     for window in detect.near_misses(windows, cfg["detection"]):
         print(
-            f"-- near miss: class {window.class_name!r} exe={window.exe_name} "
+            f"-- exe-only match: class {window.class_name!r} exe={window.exe_name} "
             f"{window.width}x{window.height} hwnd={window.hwnd}"
         )
-        print(f'   add "{window.class_name}" to detection.window_class if this is the game')
+        print(f'   add "{window.class_name}" to detection.window_class and this match becomes exact')
+    for window in detect.game_like_unmatched(windows, cfg["detection"]):
+        print(
+            f"-- unmatched game-like window: class {window.class_name!r} exe={window.exe_name} "
+            f"{window.width}x{window.height} hwnd={window.hwnd} title={window.title!r}"
+        )
+        print("   add its class to detection.window_class, or its exe to detection.exe_allow")
     return 0
 
 

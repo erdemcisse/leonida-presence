@@ -581,27 +581,45 @@ class SendTests(unittest.TestCase):
         warnings = [r for r in self.records if r.levelno == logging.WARNING and "cannot write" in r.getMessage()]
         self.assertEqual(len(warnings), 1, [r.getMessage() for r in self.records])
 
-    def test_unlisted_game_class_is_logged_once(self) -> None:
-        runner = self.make_runner(None)
-        runner.dry_run = True
-        del runner.find_window  # use the real method on the class
-        odd = detect.WindowInfo(
+    @staticmethod
+    def odd_window(class_name: str = "newGameClass", exe_name: str = "larp.exe") -> detect.WindowInfo:
+        return detect.WindowInfo(
             hwnd=5,
-            class_name="newGameClass",
+            class_name=class_name,
             title="Grand Theft Auto VI",
             pid=4243,
             visible=True,
             width=1920,
             height=1080,
-            exe_path="C:/Games/larp.exe",
-            exe_name="larp.exe",
+            exe_path=f"C:/Games/{exe_name}",
+            exe_name=exe_name,
             created_ms=1_765_000_000_000,
         )
+
+    def test_exe_only_match_is_logged_once_and_still_works(self) -> None:
+        runner = self.make_runner(None)
+        runner.dry_run = True
+        del runner.find_window  # use the real method on the class
+        odd = self.odd_window()
+        runner.log = mock.MagicMock()
+        with mock.patch.object(bridge.detect, "collect_windows", lambda visible_only=False: [odd]):
+            self.assertIsNotNone(runner.find_window(), "an allowed exe must match even with an unlisted class")
+            self.assertIsNotNone(runner.find_window())
+        notes = [call.args for call in runner.log.info.call_args_list if "not in detection.window_class" in str(call.args[0])]
+        self.assertEqual(len(notes), 1, notes)
+        self.assertIn("newGameClass", str(notes[0]))
+
+    def test_unmatched_game_like_window_is_logged_once(self) -> None:
+        runner = self.make_runner(None)
+        runner.dry_run = True
+        del runner.find_window
+        odd = self.odd_window(exe_name="brandnew.exe")
         with mock.patch.object(bridge.detect, "collect_windows", lambda visible_only=False: [odd]):
             self.assertIsNone(runner.find_window())
             self.assertIsNone(runner.find_window())
-        warnings = [r for r in self.records if r.levelno == logging.WARNING and "newGameClass" in r.getMessage()]
+        warnings = [r for r in self.records if r.levelno == logging.WARNING and "unmatched game-like" in r.getMessage()]
         self.assertEqual(len(warnings), 1, [r.getMessage() for r in self.records])
+        self.assertIn("newGameClass", warnings[0].getMessage())
 
 
 class DryRunStatusTests(unittest.TestCase):
@@ -716,11 +734,12 @@ def probe_window(
     height: int = 1080,
     visible: bool = True,
     hwnd: int = 123456,
+    title: str = "title",
 ) -> detect.WindowInfo:
     return detect.WindowInfo(
         hwnd=hwnd,
         class_name=class_name,
-        title="title",
+        title=title,
         pid=4242,
         visible=visible,
         width=width,
@@ -731,8 +750,8 @@ def probe_window(
     )
 
 
-class ProbeNearMissTests(unittest.TestCase):
-    """--probe reports allowed-exe windows whose class is not listed; selection stays unchanged."""
+class ProbeSignalTests(unittest.TestCase):
+    """--probe says which signal matched, and names a game-like window it could not match."""
 
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
@@ -752,31 +771,55 @@ class ProbeNearMissTests(unittest.TestCase):
         return out.getvalue().splitlines()
 
     @staticmethod
-    def near_misses(lines: list[str]) -> list[str]:
-        return [line for line in lines if line.startswith("-- near miss:")]
+    def exe_only(lines: list[str]) -> list[str]:
+        return [line for line in lines if line.startswith("-- exe-only match:")]
 
-    def test_probe_names_an_unlisted_class_once(self) -> None:
+    @staticmethod
+    def unmatched(lines: list[str]) -> list[str]:
+        return [line for line in lines if line.startswith("-- unmatched game-like window:")]
+
+    def test_probe_selects_an_exe_only_match_and_names_the_class(self) -> None:
         lines = self.probe([probe_window("SomeNewClass")])
-        self.assertEqual(self.near_misses(lines), ["-- near miss: class 'SomeNewClass' exe=larp.exe 1920x1080 hwnd=123456"])
-        self.assertIn('   add "SomeNewClass" to detection.window_class if this is the game', lines)
-        self.assertIn("-- no window matches the detection config", lines, "a near miss must not become selectable")
+        self.assertTrue(any(line.startswith("-- selected (exe):") for line in lines), lines)
+        self.assertEqual(
+            self.exe_only(lines), ["-- exe-only match: class 'SomeNewClass' exe=larp.exe 1920x1080 hwnd=123456"]
+        )
+        self.assertIn('   add "SomeNewClass" to detection.window_class and this match becomes exact', lines)
 
-    def test_probe_ignores_a_denied_exe(self) -> None:
-        self.assertEqual(self.near_misses(self.probe([probe_window("SomeNewClass", exe_name="larp-launcher.exe")])), [])
+    def test_probe_names_a_window_that_matches_neither_signal(self) -> None:
+        lines = self.probe(
+            [probe_window("SomeNewClass", exe_name="brandnew.exe", title="Americas | larp 18 fps")]
+        )
+        self.assertIn("-- no window matches the detection config", lines)
+        self.assertEqual(
+            self.unmatched(lines),
+            [
+                "-- unmatched game-like window: class 'SomeNewClass' exe=brandnew.exe 1920x1080 "
+                "hwnd=123456 title='Americas | larp 18 fps'"
+            ],
+        )
+        self.assertIn("   add its class to detection.window_class, or its exe to detection.exe_allow", lines)
 
-    def test_probe_ignores_a_listed_class(self) -> None:
+    def test_probe_does_not_select_a_denied_exe(self) -> None:
+        lines = self.probe([probe_window("SomeNewClass", exe_name="larp-launcher.exe")])
+        self.assertIn("-- no window matches the detection config", lines)
+        self.assertEqual(self.exe_only(lines), [])
+        self.assertFalse(any(line.startswith("-- selected") for line in lines), lines)
+
+    def test_probe_reports_a_listed_class_as_an_exact_match(self) -> None:
         lines = self.probe([probe_window("sgaWindowClass")])
-        self.assertEqual(self.near_misses(lines), [])
-        self.assertTrue(any(line.startswith("-- selected: ") for line in lines), lines)
+        self.assertTrue(any(line.startswith("-- selected (class+exe):") for line in lines), lines)
+        self.assertEqual(self.exe_only(lines), [])
 
-    def test_probe_reports_a_small_allowed_window_as_a_near_miss(self) -> None:
+    def test_probe_leaves_a_too_small_window_out(self) -> None:
         lines = self.probe([probe_window("SomeNewClass", width=300, height=200)])
-        self.assertEqual(self.near_misses(lines), ["-- near miss: class 'SomeNewClass' exe=larp.exe 300x200 hwnd=123456"])
+        self.assertEqual(self.exe_only(lines), [])
+        self.assertFalse(any(line.startswith("-- selected") for line in lines), lines)
 
     def test_probe_leaves_hidden_windows_out(self) -> None:
-        self.assertEqual(self.near_misses(self.probe([probe_window("SomeNewClass", visible=False)])), [])
+        self.assertEqual(self.exe_only(self.probe([probe_window("SomeNewClass", visible=False)])), [])
 
-    def test_probe_output_is_unchanged_without_near_misses(self) -> None:
+    def test_probe_output_is_unchanged_without_signal_notes(self) -> None:
         lines = self.probe([probe_window("Notepad", exe_name="notepad.exe")])
         self.assertEqual(
             lines,
@@ -786,6 +829,41 @@ class ProbeNearMissTests(unittest.TestCase):
                 "-- no window matches the detection config",
             ],
         )
+
+
+class BaseDirTests(unittest.TestCase):
+    """A frozen exe must keep config.json and logs next to the exe, not in the PyInstaller temp folder."""
+
+    def test_frozen_uses_the_executable_folder(self) -> None:
+        root = os.path.abspath(os.sep)
+        exe = os.path.join(root, "Apps", "GTA6Presence", "GTA6Presence.exe")
+        module = os.path.join(root, "src", "presence", "bridge.py")
+        self.assertEqual(bridge._base_dir(True, exe, module), Path(exe).parent)
+
+    def test_source_uses_the_module_folder(self) -> None:
+        root = os.path.abspath(os.sep)
+        exe = os.path.join(root, "Programs", "Python313", "python.exe")
+        module = os.path.join(root, "src", "presence", "bridge.py")
+        self.assertEqual(bridge._base_dir(False, exe, module), Path(module).parent)
+
+
+class DefaultProfileTests(unittest.TestCase):
+    """No config.json must still be a valid install: the official profile asks nothing of the user."""
+
+    def test_a_missing_config_file_is_not_an_error(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = bridge.load_config(Path(tmp) / "config.json")
+        self.assertEqual(cfg["profile"], "official")
+
+    def test_the_default_payload_sends_no_name_and_no_assets(self) -> None:
+        activity = bridge.build_activity(copy.deepcopy(bridge.CONFIG_DEFAULTS), 1765000000000)
+        self.assertNotIn("name", activity)
+        self.assertNotIn("assets", activity)
+
+    def test_the_shipped_example_matches_the_built_in_default(self) -> None:
+        example = json.loads((Path(bridge.HERE) / "config.example.json").read_text(encoding="utf-8"))
+        self.assertEqual(example["profile"], bridge.CONFIG_DEFAULTS["profile"])
+        self.assertEqual(example["detection"]["window_class"], bridge.CONFIG_DEFAULTS["detection"]["window_class"])
 
 
 if __name__ == "__main__":

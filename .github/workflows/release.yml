@@ -1,0 +1,53 @@
+name: release
+
+# Builds GTA6Presence.exe on a tag push and attaches it to the GitHub release.
+# Only official actions are used (actions/checkout, actions/setup-python). If you prefer
+# maximum supply-chain hygiene, pin both to full commit SHAs before relying on this.
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows-exe:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Run the test suite
+        run: python -m unittest discover -s tests -v
+
+      - name: Install PyInstaller
+        run: python -m pip install pyinstaller
+
+      - name: Build the exe
+        run: python -m PyInstaller --noconfirm --clean --onefile --name GTA6Presence bridge.py
+
+      - name: Smoke test the exe
+        shell: pwsh
+        run: |
+          .\dist\GTA6Presence.exe --probe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          .\dist\GTA6Presence.exe --dry-run --pretend-running --once
+          exit $LASTEXITCODE
+
+      - name: Attach the exe to the release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = "${{ github.ref_name }}"
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $tag --title $tag --notes "Unsigned Windows x64 build. Download GTA6Presence.exe, Start.cmd and Stop.cmd into one folder and double-click Start.cmd."
+          }
+          gh release upload $tag dist/GTA6Presence.exe Start.cmd Stop.cmd --clobber

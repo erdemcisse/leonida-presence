@@ -59,14 +59,39 @@ class MatcherTable(unittest.TestCase):
         self.assertIs(selection.window, large)
         self.assertEqual(selection.matched, [large, small])
 
-    def test_non_larp_class_is_ignored(self) -> None:
-        self.assertEqual(detect.evaluate(win(class_name="Chrome_WidgetWin_1"), self.config), "class")
+    def test_class_and_exe_both_unknown_is_rejected(self) -> None:
+        window = win(class_name="Chrome_WidgetWin_1", exe_name="chrome.exe")
+        self.assertEqual(detect.evaluate(window, self.config), "class_and_exe")
+
+    def test_unlisted_class_matches_on_the_exe_signal(self) -> None:
+        # The oceandrive tree ships victory.exe and OceanDrive.exe (EVIDENCE row 35);
+        # a fork with its own class must still work without a config edit.
+        window = win(class_name="SomeForkClass", exe_name="victory.exe")
+        self.assertIsNone(detect.evaluate(window, self.config))
+        self.assertEqual(detect.match_reason(window, self.config), "exe")
+
+    def test_unlisted_exe_matches_on_the_class_signal(self) -> None:
+        # A renamed binary under the engine class: no config edit needed either.
+        window = win(class_name="sgaWindowClass", exe_name="whatever.exe")
+        self.assertIsNone(detect.evaluate(window, self.config))
+        self.assertEqual(detect.match_reason(window, self.config), "class")
+
+    def test_match_reason_names_the_signal(self) -> None:
+        self.assertEqual(detect.match_reason(win(), self.config), "class+exe")
+        self.assertEqual(detect.match_reason(win(class_name="X"), self.config), "exe")
+        self.assertEqual(detect.match_reason(win(exe_name="foo.exe"), self.config), "class")
+        self.assertIsNone(detect.match_reason(win(class_name="X", exe_name="foo.exe"), self.config))
 
     def test_stem_match_allows_forks_and_rejects_lookalikes(self) -> None:
-        self.assertIsNone(detect.evaluate(win(exe_name="larp-g1.exe"), self.config))
-        self.assertIsNone(detect.evaluate(win(exe_name="LARP.EXE"), self.config))
-        self.assertEqual(detect.evaluate(win(exe_name="notlarp.exe"), self.config), "exe_not_allowed")
-        self.assertEqual(detect.evaluate(win(exe_name="larp.exe.bak"), self.config), "exe_not_allowed")
+        neutral = "SomeForkClass"
+        self.assertIsNone(detect.evaluate(win(class_name=neutral, exe_name="larp-g1.exe"), self.config))
+        self.assertIsNone(detect.evaluate(win(class_name=neutral, exe_name="LARP.EXE"), self.config))
+        self.assertEqual(detect.evaluate(win(class_name=neutral, exe_name="notlarp.exe"), self.config), "class_and_exe")
+        self.assertEqual(detect.evaluate(win(class_name=neutral, exe_name="larp.exe.bak"), self.config), "class_and_exe")
+
+    def test_deny_list_beats_a_class_match(self) -> None:
+        window = win(class_name="sgaWindowClass", exe_name="larp-launcher.exe")
+        self.assertEqual(detect.evaluate(window, self.config), "exe_denied")
 
     def test_hidden_window_is_skipped(self) -> None:
         self.assertEqual(detect.evaluate(win(visible=False), self.config), "not_visible")
@@ -83,40 +108,47 @@ class MatcherTable(unittest.TestCase):
     def test_string_window_class_is_still_accepted(self) -> None:
         legacy = dict(self.config, window_class="larp")
         self.assertIsNone(detect.evaluate(win(class_name="larp"), legacy))
-        self.assertEqual(detect.evaluate(win(class_name="sgaWindowClass"), legacy), "class")
+        # sgaWindowClass is not in the legacy list, but the exe signal still matches.
+        self.assertIsNone(detect.evaluate(win(class_name="sgaWindowClass"), legacy))
+        self.assertEqual(
+            detect.evaluate(win(class_name="sgaWindowClass", exe_name="unknown.exe"), legacy), "class_and_exe"
+        )
 
     def test_selection_reports_rejections(self) -> None:
         selection = detect.select_window([win(class_name="IME", width=0, height=0), win()], self.config)
         self.assertIsNotNone(selection.window)
-        self.assertEqual(selection.rejected[0][1], "class")
+        self.assertEqual(selection.rejected[0][1], "too_small(0x0)")
 
 
-class ClassCandidates(unittest.TestCase):
+class GameLikeUnmatched(unittest.TestCase):
+    """Reporting only: a game-looking window that matches neither signal."""
+
     def setUp(self) -> None:
         self.config = dict(detect.DETECTION_DEFAULTS)
 
-    def test_class_candidates_names_unlisted_classes(self) -> None:
-        wanted = win(hwnd=1, class_name="newGameClass")
-        bigger = win(hwnd=2, class_name="otherNewClass", width=2560, height=1440)
+    def test_names_a_game_like_window_that_matches_neither_signal(self) -> None:
+        wanted = win(hwnd=1, class_name="newGameClass", exe_name="newgame.exe")
+        bigger = win(hwnd=2, class_name="otherNewClass", exe_name="other.exe", width=2560, height=1440)
         windows = [
             wanted,
             bigger,
             win(hwnd=3, class_name="newGameClass", exe_name="larp-launcher.exe"),
-            win(hwnd=4, class_name="newGameClass", exe_name="notepad.exe"),
-            win(hwnd=5, class_name="newGameClass", width=300, height=200),
-            win(hwnd=6, class_name="newGameClass", visible=False),
-            win(hwnd=7, class_name="larp", exe_name="larp-launcher.exe"),  # rejected as exe_denied
+            win(hwnd=4, class_name="newGameClass", exe_name="notepad.exe", title="Untitled - Notepad"),
+            win(hwnd=5, class_name="newGameClass", exe_name="newgame.exe", width=300, height=200),
+            win(hwnd=6, class_name="newGameClass", exe_name="newgame.exe", visible=False),
+            win(hwnd=7, class_name="larp", exe_name="larp.exe"),  # matches: excluded
             win(hwnd=8, class_name="newGameClass", exe_name=None, exe_path=None),
         ]
-        selection = detect.select_window(windows, self.config)
-        self.assertIn((windows[6], "exe_denied"), selection.rejected)
-        result = detect.class_candidates(selection.rejected, self.config)
+        result = detect.game_like_unmatched(windows, self.config)
         self.assertEqual(result, [bigger, wanted])
 
-    def test_class_candidates_is_empty_when_the_class_is_listed(self) -> None:
-        selection = detect.select_window([win(class_name="sgaWindowClass")], self.config)
-        self.assertIsNotNone(selection.window)
-        self.assertEqual(detect.class_candidates(selection.rejected, self.config), [])
+    def test_a_window_that_matches_a_signal_is_not_reported(self) -> None:
+        windows = [win(class_name="sgaWindowClass", exe_name="weird.exe"), win(class_name="X", exe_name="victory.exe")]
+        self.assertEqual(detect.game_like_unmatched(windows, self.config), [])
+
+    def test_a_non_game_title_is_not_reported(self) -> None:
+        window = win(title="Untitled - Notepad", class_name="Notepad", exe_name="notepad.exe")
+        self.assertEqual(detect.game_like_unmatched([window], self.config), [])
 
 
 class ProcessFacts(unittest.TestCase):

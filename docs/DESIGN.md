@@ -47,7 +47,7 @@ This path needs no OAuth, no bot token, no Discord login, and no network access:
 | `profile` | `client_id` | Payload extras | Result |
 |---|---|---|---|
 | `own` | application id created by the user | `name: "Grand Theft Auto VI"` + `assets.large_image` | full card, user's own uploaded art |
-| `official` | Discord's own entry `1445160676522856458` | none | correct name, no art (Discord's own art hashes 404 on the asset CDN) |
+| `official` | Discord's own entry `1445160676522856458` | none | correct name; the client draws its own cover art for the app id (EVIDENCE row 42), while asset keys of ours would 404 |
 
 `name` is documented to override the displayed application name, which is why the `own` profile can show the
 exact title even when the application the user created is called something else. Which profile renders best is
@@ -83,7 +83,7 @@ window disappears the card is cleared immediately.
 The bridge never reads, bundles or downloads game artwork. A Discord application's asset must be uploaded by
 whoever owns that application, so:
 
-- `profile: "official"` shows no art,
+- `profile: "official"` sends no art; the client drew its own cover in the live run (EVIDENCE row 42),
 - `profile: "own"` shows the image the user uploaded to their own app under their own responsibility.
 
 No Rockstar Games or Take-Two asset is distributed with this project. The repository ships code, a JSON config

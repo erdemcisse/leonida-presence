@@ -1,13 +1,19 @@
 """GTA VI runtime window detection (Windows, standard library only).
 
-The game window is identified by window class plus the owning executable, never
-by an install path, so builds that were renamed or moved still match.
+A window is the game when its class matches detection.window_class **or** its
+executable matches detection.exe_allow — the two signals are independent, and a
+match on either one is enough. That is deliberate: forks rename the executable
+(shipped builds here are larp.exe, victory.exe and OceanDrive.exe) and a copy
+that is not in the default list must still work. The deny list wins over both,
+so a launcher that reuses the game class is never selected. An install path is
+never consulted.
 
 Live observation (2026-12-08, larp-gimzzy-4.0.4): the running runtime exposes one
 top-level window with class "sgaWindowClass" and the title
 "Americas | larp 27 fps 36.6 ms/frame 12 draws/frame"; no window of class
-"larp" existed. detection.window_class therefore accepts one class name or a
-list, and the shipped default covers both observed classes.
+"larp" existed. Both names are in the default class list. GAME_TITLE_HINT is
+reporting only: it lets --probe point at a window whose class *and* exe name are
+both unknown, and it can never select anything.
 """
 
 from __future__ import annotations
@@ -25,10 +31,18 @@ from typing import Iterable, Sequence
 PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 FILETIME_EPOCH_DELTA_MS = 11_644_473_600_000  # 1601-01-01 -> 1970-01-01, milliseconds
 
+# Reporting only: never used to select a window (see game_like_unmatched).
+# Deliberately narrow: a browser tab called "GTA 6 patch notes" is not evidence of a game
+# window, and a false hint line teaches users to edit the config for no reason.
+GAME_TITLE_HINT = re.compile(r"(?i)\b(americas|grand theft auto)\b")
+
 DETECTION_DEFAULTS = {
     "window_class": ["larp", "sgaWindowClass"],
-    "exe_allow": ["larp*.exe"],
-    "exe_deny": ["larp-launcher.exe"],
+    # Executable names of the builds measured on disk (EVIDENCE row 35): larp.exe in
+    # the larp / larpcity / larp-gimzzy trees, victory.exe and OceanDrive.exe in the
+    # oceandrive tree. A build outside this list is still found by its class.
+    "exe_allow": ["larp*.exe", "victory.exe", "gimzzy*.exe", "oceandrive*.exe"],
+    "exe_deny": ["larp-launcher.exe", "*-launcher.exe", "launcher*.exe"],
     "caption_regex": None,
     "min_width": 640,
     "min_height": 360,
@@ -227,10 +241,35 @@ def _exe_matches(exe_name: str, patterns: Sequence[str]) -> bool:
     return any(fnmatch.fnmatchcase(lowered, pattern.lower()) for pattern in patterns)
 
 
-def evaluate(window: WindowInfo, config: dict) -> str | None:
-    """Return None when the window is a match, else a short rejection reason."""
-    if not _class_matches(window.class_name, config.get("window_class", DETECTION_DEFAULTS["window_class"])):
+def match_signals(window: WindowInfo, config: dict) -> tuple[bool, bool]:
+    """The two independent ways to be the game: class matched, executable matched."""
+    classes = config.get("window_class", DETECTION_DEFAULTS["window_class"])
+    allow = _as_list(config.get("exe_allow", DETECTION_DEFAULTS["exe_allow"]))
+    class_hit = _class_matches(window.class_name, classes)
+    exe_hit = bool(window.exe_name) and _exe_matches(window.exe_name, allow)
+    return class_hit, exe_hit
+
+
+def match_reason(window: WindowInfo, config: dict) -> str | None:
+    """Why a window matched: 'class+exe', 'class', 'exe'; None when it did not."""
+    class_hit, exe_hit = match_signals(window, config)
+    if class_hit and exe_hit:
+        return "class+exe"
+    if class_hit:
         return "class"
+    if exe_hit:
+        return "exe"
+    return None
+
+
+def evaluate(window: WindowInfo, config: dict) -> str | None:
+    """Return None when the window is a match, else a short rejection reason.
+
+    Class and executable are independent signals: a build that renames its exe
+    still matches by class, and a build that registers a class the default list
+    has never seen still matches by exe. Both have to be unknown before a window
+    is rejected; the deny list is checked first and beats either signal.
+    """
     if not window.visible:
         return "not_visible"
     min_width = int(config.get("min_width", DETECTION_DEFAULTS["min_width"]))
@@ -239,16 +278,14 @@ def evaluate(window: WindowInfo, config: dict) -> str | None:
         return f"too_small({window.width}x{window.height})"
     if not window.exe_name:
         return "exe_unknown"
-    allow = _as_list(config.get("exe_allow", DETECTION_DEFAULTS["exe_allow"]))
     deny = _as_list(config.get("exe_deny", DETECTION_DEFAULTS["exe_deny"]))
     if _exe_matches(window.exe_name, deny):
         return "exe_denied"
-    if not _exe_matches(window.exe_name, allow):
-        return "exe_not_allowed"
+    if match_reason(window, config) is None:
+        return "class_and_exe"
     caption = config.get("caption_regex")
-    if caption:
-        if not re.search(caption, window.title):
-            return "caption_mismatch"
+    if caption and not re.search(caption, window.title):
+        return "caption_mismatch"
     return None
 
 
@@ -266,38 +303,52 @@ def select_window(windows: Iterable[WindowInfo], config: dict) -> Selection:
     return Selection(window=matched[0] if matched else None, matched=matched, rejected=rejected)
 
 
-def class_candidates(rejected: Iterable[tuple[WindowInfo, str]], config: dict) -> list[WindowInfo]:
-    """Windows rejected only for their class; the bridge logs these so the user can add the class."""
+def game_like_unmatched(windows: Iterable[WindowInfo], config: dict) -> list[WindowInfo]:
+    """Game-looking windows that match neither signal — the build changed both names.
+
+    Reporting only: this function can never make a window selectable. It is what
+    --probe and the bridge log use to say "this looks like the game; add its class
+    or its exe to the config".
+    """
     min_width = int(config.get("min_width", DETECTION_DEFAULTS["min_width"]))
     min_height = int(config.get("min_height", DETECTION_DEFAULTS["min_height"]))
-    allow = _as_list(config.get("exe_allow", DETECTION_DEFAULTS["exe_allow"]))
     deny = _as_list(config.get("exe_deny", DETECTION_DEFAULTS["exe_deny"]))
-    found = [
-        window
-        for window, reason in rejected
-        if reason == "class"
-        and window.visible
-        and window.width >= min_width
-        and window.height >= min_height
-        and window.exe_name
-        and not _exe_matches(window.exe_name, deny)
-        and _exe_matches(window.exe_name, allow)
-    ]
+    found = []
+    for window in windows:
+        if not window.visible or not window.exe_name:
+            continue
+        if window.width < min_width or window.height < min_height:
+            continue
+        if _exe_matches(window.exe_name, deny):
+            continue
+        if match_reason(window, config) is not None:
+            continue
+        if not GAME_TITLE_HINT.search(window.title):
+            continue
+        found.append(window)
     found.sort(key=lambda item: (-item.area, item.hwnd))
     return found
 
 
 def near_misses(windows: Iterable[WindowInfo], config: dict) -> list[WindowInfo]:
-    """Visible windows of an allowed, non-denied exe whose class is not listed, at any size (report only)."""
+    """Allowed-exe windows whose class is not listed (report only).
+
+    These windows are *selected* by the exe signal; the probe prints them so the
+    class can be added to detection.window_class and the match becomes exact.
+    """
     classes = _as_list(config.get("window_class", DETECTION_DEFAULTS["window_class"]))
     allow = _as_list(config.get("exe_allow", DETECTION_DEFAULTS["exe_allow"]))
     deny = _as_list(config.get("exe_deny", DETECTION_DEFAULTS["exe_deny"]))
+    min_width = int(config.get("min_width", DETECTION_DEFAULTS["min_width"]))
+    min_height = int(config.get("min_height", DETECTION_DEFAULTS["min_height"]))
     found = [
         window
         for window in windows
         if window.visible
         and window.class_name not in classes
         and window.exe_name
+        and window.width >= min_width
+        and window.height >= min_height
         and not _exe_matches(window.exe_name, deny)
         and _exe_matches(window.exe_name, allow)
     ]

@@ -16,6 +16,12 @@ __pycache__/
 .venv/
 venv/
 
+# PyInstaller build output and a locally dropped release exe
+build/
+dist/
+*.spec
+/GTA6Presence.exe
+
 # Windows
 Thumbs.db
 desktop.ini

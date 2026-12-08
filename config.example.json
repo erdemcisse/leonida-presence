@@ -9,8 +9,8 @@
   },
   "detection": {
     "window_class": ["larp", "sgaWindowClass"],
-    "exe_allow": ["larp*.exe"],
-    "exe_deny": ["larp-launcher.exe"],
+    "exe_allow": ["larp*.exe", "victory.exe", "gimzzy*.exe", "oceandrive*.exe"],
+    "exe_deny": ["larp-launcher.exe", "*-launcher.exe", "launcher*.exe"],
     "caption_regex": null,
     "min_width": 640,
     "min_height": 360,
