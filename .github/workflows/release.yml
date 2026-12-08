@@ -1,6 +1,6 @@
 name: release
 
-# Builds GTA6Presence.exe on a tag push and attaches it to the GitHub release.
+# Builds the one-folder app on a tag push and attaches LeonidaPresence-win64.zip to the release.
 # Only official actions are used, pinned to full commit SHAs.
 
 on:
@@ -33,23 +33,34 @@ jobs:
           PYINSTALLER_COMPILE_BOOTLOADER: "1"
         run: python -m pip install --no-binary pyinstaller pyinstaller==6.22.3
 
-      - name: Build the exe
-        run: python -m PyInstaller --noconfirm --clean --onefile --noupx --version-file version_info.txt --name GTA6Presence bridge.py
+      # One-folder build: the exe and its _internal\ folder ship side by side, so nothing
+      # unpacks into %TEMP% at start (a one-file exe does, and scanners distrust that).
+      - name: Build the app folder
+        run: python -m PyInstaller --noconfirm --clean --onedir --noupx --version-file version_info.txt --name GTA6Presence bridge.py
+
+      - name: Stage the release folder
+        shell: pwsh
+        run: |
+          $stage = 'LeonidaPresence'
+          New-Item -ItemType Directory -Force $stage | Out-Null
+          Copy-Item -Recurse dist/GTA6Presence/* $stage
+          Copy-Item Start.cmd, Stop.cmd, presence.cmd, run-hidden.vbs $stage
+          Compress-Archive -Path "$stage/*" -DestinationPath LeonidaPresence-win64.zip -Force
 
       - name: Smoke test the exe
         shell: pwsh
         run: |
-          .\dist\GTA6Presence.exe --probe
+          .\LeonidaPresence\GTA6Presence.exe --probe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          .\dist\GTA6Presence.exe --dry-run --pretend-running --once
+          .\LeonidaPresence\GTA6Presence.exe --dry-run --pretend-running --once
           exit $LASTEXITCODE
 
       - name: Keep the build as a workflow artifact (manual runs)
         if: ${{ !startsWith(github.ref, 'refs/tags/') }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: GTA6Presence-exe
-          path: dist/GTA6Presence.exe
+          name: LeonidaPresence-win64
+          path: LeonidaPresence-win64.zip
 
       - name: Attach the exe to the release
         if: ${{ startsWith(github.ref, 'refs/tags/') }}
@@ -62,6 +73,4 @@ jobs:
           if ($LASTEXITCODE -ne 0) {
             gh release create $tag --title $tag --notes "Unsigned Windows x64 build. Download LeonidaPresence-win64.zip, unzip it into one folder and double-click Start.cmd. Stop.cmd clears the card."
           }
-          $files = @('dist/GTA6Presence.exe', 'Start.cmd', 'Stop.cmd', 'presence.cmd', 'run-hidden.vbs')
-          Compress-Archive -Path $files -DestinationPath LeonidaPresence-win64.zip -Force
-          gh release upload $tag LeonidaPresence-win64.zip @files --clobber
+          gh release upload $tag LeonidaPresence-win64.zip --clobber
