@@ -47,6 +47,8 @@ jobs:
           $tag = "${{ github.ref_name }}"
           gh release view $tag *> $null
           if ($LASTEXITCODE -ne 0) {
-            gh release create $tag --title $tag --notes "Unsigned Windows x64 build. Download GTA6Presence.exe, Start.cmd and Stop.cmd into one folder and double-click Start.cmd."
+            gh release create $tag --title $tag --notes "Unsigned Windows x64 build. Download LeonidaPresence-win64.zip, unzip it into one folder and double-click Start.cmd. Stop.cmd clears the card."
           }
-          gh release upload $tag dist/GTA6Presence.exe Start.cmd Stop.cmd --clobber
+          $files = @('dist/GTA6Presence.exe', 'Start.cmd', 'Stop.cmd', 'presence.cmd', 'run-hidden.vbs')
+          Compress-Archive -Path $files -DestinationPath LeonidaPresence-win64.zip -Force
+          gh release upload $tag LeonidaPresence-win64.zip @files --clobber
