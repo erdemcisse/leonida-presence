@@ -91,6 +91,34 @@ class MatcherTable(unittest.TestCase):
         self.assertEqual(selection.rejected[0][1], "class")
 
 
+class ClassCandidates(unittest.TestCase):
+    def setUp(self) -> None:
+        self.config = dict(detect.DETECTION_DEFAULTS)
+
+    def test_class_candidates_names_unlisted_classes(self) -> None:
+        wanted = win(hwnd=1, class_name="newGameClass")
+        bigger = win(hwnd=2, class_name="otherNewClass", width=2560, height=1440)
+        windows = [
+            wanted,
+            bigger,
+            win(hwnd=3, class_name="newGameClass", exe_name="larp-launcher.exe"),
+            win(hwnd=4, class_name="newGameClass", exe_name="notepad.exe"),
+            win(hwnd=5, class_name="newGameClass", width=300, height=200),
+            win(hwnd=6, class_name="newGameClass", visible=False),
+            win(hwnd=7, class_name="larp", exe_name="larp-launcher.exe"),  # rejected as exe_denied
+            win(hwnd=8, class_name="newGameClass", exe_name=None, exe_path=None),
+        ]
+        selection = detect.select_window(windows, self.config)
+        self.assertIn((windows[6], "exe_denied"), selection.rejected)
+        result = detect.class_candidates(selection.rejected, self.config)
+        self.assertEqual(result, [bigger, wanted])
+
+    def test_class_candidates_is_empty_when_the_class_is_listed(self) -> None:
+        selection = detect.select_window([win(class_name="sgaWindowClass")], self.config)
+        self.assertIsNotNone(selection.window)
+        self.assertEqual(detect.class_candidates(selection.rejected, self.config), [])
+
+
 class ProcessFacts(unittest.TestCase):
     """Reads the live process table: these are observations, not fixtures."""
 

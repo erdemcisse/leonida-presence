@@ -266,6 +266,27 @@ def select_window(windows: Iterable[WindowInfo], config: dict) -> Selection:
     return Selection(window=matched[0] if matched else None, matched=matched, rejected=rejected)
 
 
+def class_candidates(rejected: Iterable[tuple[WindowInfo, str]], config: dict) -> list[WindowInfo]:
+    """Windows rejected only for their class; the bridge logs these so the user can add the class."""
+    min_width = int(config.get("min_width", DETECTION_DEFAULTS["min_width"]))
+    min_height = int(config.get("min_height", DETECTION_DEFAULTS["min_height"]))
+    allow = _as_list(config.get("exe_allow", DETECTION_DEFAULTS["exe_allow"]))
+    deny = _as_list(config.get("exe_deny", DETECTION_DEFAULTS["exe_deny"]))
+    found = [
+        window
+        for window, reason in rejected
+        if reason == "class"
+        and window.visible
+        and window.width >= min_width
+        and window.height >= min_height
+        and window.exe_name
+        and not _exe_matches(window.exe_name, deny)
+        and _exe_matches(window.exe_name, allow)
+    ]
+    found.sort(key=lambda item: (-item.area, item.hwnd))
+    return found
+
+
 def describe(window: WindowInfo) -> str:
     """One-line log form for a window."""
     return (
